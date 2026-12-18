@@ -57,7 +57,7 @@ jobs:
             npm install -g @anthropic-ai/claude-code
           fi
 
-      - name: Check the Claude token works BY ITSELF (a bad token is worse than none: 401 blocks the run)
+      - name: "Check the Claude token works BY ITSELF (a bad token is worse than none, it gives 401 and blocks the run)"
         if: env.NEEDS_AI == 'yes'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
