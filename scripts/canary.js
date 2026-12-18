@@ -23,7 +23,9 @@ const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}
   process.stdout.write(pr.stdout || '');
   // the (public) job log cannot always be read back, so the counts-only probe answer is also saved in the private database
   await supabase.from('runtime_state').upsert({ key: 'cloudtest:probe', value_json: { at: new Date().toISOString(), exit: pr.status, text: String(pr.stdout || '').slice(0, 600), err: String(pr.stderr || '').slice(0, 300) } }, { onConflict: 'key' });
-  if (pr.status !== 0) process.exit(3);
+  // MEASURE mode (default): a failed probe does not stop the test, because the point is to MEASURE how bad the block is on real leads.
+  const MEASURE = process.env.MEASURE !== '0';
+  if (pr.status !== 0 && !MEASURE) process.exit(3);
   const ref = await supabase.from('runtime_state').select('value_json').eq('key', 'cloudtest:ref').maybeSingle();
   if (ref.error || !ref.data) throw new Error('no reference answers found (run build_canary_ref.js on the laptop first)');
   const { pass = [], reject = [] } = ref.data.value_json;
@@ -40,7 +42,7 @@ const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}
   while (!exited) {
     await sleep(20000); tick();
     const a = blockAlarm(parser, { minWindow: 40 });
-    if (a.blocked) { blocked = a.why; child.kill('SIGKILL'); break; }
+    if (a.blocked && !MEASURE) { blocked = a.why; child.kill('SIGKILL'); break; }
     if (Date.now() - t0 > 90 * 60000) { child.kill('SIGKILL'); blocked = 'test took over 90 minutes'; break; }
   }
   await sleep(2000); tick();
@@ -57,8 +59,8 @@ const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}
   const agree = (pp + rr) / Math.max(1, pass.length + reject.length);
   const danger = rp / Math.max(1, reject.length);
   const share = s.unknownShare;
-  const good = agree >= 0.95 && danger <= 0.03 && share >= 0.25 && share <= 0.55;
-  const result = { at: new Date().toISOString(), pass: pass.length, reject: reject.length, bothPassed: pp, bothRejected: rr, cloudStricter: pr_, cloudMissedReject: rp, agree: Number(agree.toFixed(3)), danger: Number(danger.toFixed(3)), unknownShare: share, good };
+  const good = pr.status === 0 && agree >= 0.95 && danger <= 0.03 && share >= 0.25 && share <= 0.55;
+  const result = { at: new Date().toISOString(), probeExit: pr.status, alarm: blockAlarm(parser, { minWindow: 40 }).blocked, pass: pass.length, reject: reject.length, bothPassed: pp, bothRejected: rr, cloudStricter: pr_, cloudMissedReject: rp, agree: Number(agree.toFixed(3)), danger: Number(danger.toFixed(3)), unknownShare: share, good };
   await supabase.from('runtime_state').upsert({ key: 'cloudtest:result', value_json: result }, { onConflict: 'key' });
   console.log('RESULT ' + JSON.stringify(result));
   console.log(good ? 'VERDICT: GOOD - the cloud answers like the laptop.' : 'VERDICT: NOT GOOD - do not move the filter to the cloud yet.');
