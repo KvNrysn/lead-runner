@@ -1,0 +1,28 @@
+name: tokentest
+
+# One tiny test: does the Claude login token work from a GitHub computer? Passes or fails; prints no secrets and no text from Claude.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  token:
+    if: github.repository_owner == 'KvNrysn'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the Claude program
+        run: npm install -g @anthropic-ai/claude-code --loglevel=error
+      - name: "Ask Claude to say ok (token alone)"
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          HOME: ${{ runner.temp }}/claude-home
+        run: |
+          mkdir -p "$HOME"
+          out="$(claude -p "reply with the single word ok" --output-format json 2>/dev/null || true)"
+          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}console.log('Claude answered with an error (status '+(j.api_error_status||'?')+')')}catch(e){console.log('no usable answer')}process.exit(1)})"
