@@ -122,13 +122,14 @@ async function saveDone(supabase, done, newlyPassed) {
     const st = fs.statSync(logFile);
     if (st.size > pos) { const fd = fs.openSync(logFile, 'r'); const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); fs.closeSync(fd); pos = st.size; parser.feed(b.toString('utf8')); }
   };
-  let lastReport = 0;
+  let lastReport = 0, stopAt = 0;
   while (!exited) {
     await sleep(Number(process.env.TICK_MS || 30000)); tick();
     const a = REMOTE_SPOKEN ? { blocked: false } : blockAlarm(parser);   // remote: skipped checks are expected, not a YouTube block
     if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
     const mins = (Date.now() - t0) / 60000;
-    if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; say('time budget used: asking the filter to stop and save'); child.kill('SIGINT'); }
+    if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; stopAt = Date.now(); say('time budget used: asking the filter to stop and save'); child.kill('SIGINT'); }
+    if (stopSent && Date.now() - stopAt > 180000 && !exited) { say('the filter did not finish saving in 3 minutes: stopping it now (unfinished leads stay waiting)'); child.kill('SIGKILL'); }
     if (mins - lastReport >= 15) { lastReport = mins; const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
   }
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
