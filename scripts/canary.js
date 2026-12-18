@@ -60,7 +60,9 @@ const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}
   const danger = rp / Math.max(1, reject.length);
   const share = s.unknownShare;
   const good = pr.status === 0 && agree >= 0.95 && danger <= 0.03 && share >= 0.25 && share <= 0.55;
-  const result = { at: new Date().toISOString(), probeExit: pr.status, alarm: blockAlarm(parser, { minWindow: 40 }).blocked, pass: pass.length, reject: reject.length, bothPassed: pp, bothRejected: rr, cloudStricter: pr_, cloudMissedReject: rp, agree: Number(agree.toFixed(3)), danger: Number(danger.toFixed(3)), unknownShare: share, good };
+  let diag = [];
+  try { diag = fs.readFileSync(logFile, 'utf8').split('\n').filter(l => /Fatal|Error|error|failed|Another|missing|not found|lease|lock|exit/i.test(l) && !/Processing Channel/.test(l)).slice(0, 6).map(l => l.slice(0, 200)); } catch { /* no log */ }
+  const result = { diag, at: new Date().toISOString(), probeExit: pr.status, alarm: blockAlarm(parser, { minWindow: 40 }).blocked, pass: pass.length, reject: reject.length, bothPassed: pp, bothRejected: rr, cloudStricter: pr_, cloudMissedReject: rp, agree: Number(agree.toFixed(3)), danger: Number(danger.toFixed(3)), unknownShare: share, good };
   await supabase.from('runtime_state').upsert({ key: 'cloudtest:result', value_json: result }, { onConflict: 'key' });
   console.log('RESULT ' + JSON.stringify(result));
   console.log(good ? 'VERDICT: GOOD - the cloud answers like the laptop.' : 'VERDICT: NOT GOOD - do not move the filter to the cloud yet.');
