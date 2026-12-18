@@ -1,0 +1,148 @@
+'use strict';
+// One cloud round of the lead filters (about 5.5 hours), then it stops cleanly so the next round can chain.
+//   node scripts/cloud_hard.js          (run from the runner repo root; the private scraper code is checked out in ./code)
+// Prints COUNTS ONLY. Lead ids, names and the filter's own text never reach the (public) job log.
+//
+// MODE=pipeline (the normal one): runs EXACTLY what the laptop's "Run everything" button runs, minus the scrape:
+//     node src/cli.js run --stages=<CLOUD_STAGES> --hard=all [--ai=all]
+//   so leads are picked, routed and written by the same code, into the same Supabase tables, under the same locks and stop flags.
+// MODE=recheck (one-off): the laptop's re-check of the leads already waiting in leads_2_hard_pass under the updated rules
+//     (scripts/recycleRefilterHard.js with HARD_RECHECK_PRUNE=1), progress kept in Supabase runtime_state 'recheck:done'.
+//
+// Safety, in order:
+//   1. The laptop's own stop/pause flags are honoured (the Outbox Stop button stops the cloud too).
+//   2. Probe YouTube. Blocked or throttled -> exit 3, nothing touched.
+//   3. Run the real filter with its text sent to a private file. It takes the same Supabase lease the laptop uses, so laptop
+//      and cloud can never filter at once. Watch it every 30 s:
+//        - YouTube answering "go away" (block alarm) -> kill it, exit 3. A throttled check must never become a pass.
+//        - budget used up -> graceful stop (SIGINT: the filter finishes what it can write).
+// Exit codes: 0 round finished (more=yes|wait|no in the step output), 3 YouTube blocked, 1 anything else.
+const fs = require('fs');
+const path = require('path');
+const { spawn, spawnSync } = require('child_process');
+const { LogParser, blockAlarm } = require('../lib/logparse');
+
+const CODE = path.resolve(process.env.CODE_DIR || 'code');
+const BUDGET_MIN = Number(process.env.BUDGET_MIN || 320);
+const MODE = process.env.CLOUD_MODE || 'pipeline';
+const STAGES = process.env.CLOUD_STAGES || 'hardfilter';
+const WORK = path.resolve('work'); fs.mkdirSync(WORK, { recursive: true });
+const out = (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); };
+const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}`);
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+
+async function stopRequested(supabase) {
+  const r = await supabase.from('runtime_state').select('key,value_json').in('key', ['stop_flag', 'pause_flag']);
+  return !r.error && (r.data || []).some(x => x.value_json && x.value_json.active === true);
+}
+async function quotaSpent(supabase) {
+  const r = await supabase.from('youtube_api_keys').select('key_name,used_today,daily_limit').like('key_name', 'KEY_%');
+  if (r.error || !r.data.length) return false;
+  return r.data.every(k => k.used_today >= (k.daily_limit || 10000) - 5);
+}
+async function waitingRaw(supabase) {
+  const r = await supabase.from('leads_1_scraped').select('id', { count: 'exact', head: true });
+  return r.error ? null : r.count;
+}
+
+async function buildRemaining(supabase) {
+  const doneRow = await supabase.from('runtime_state').select('value_json').eq('key', 'recheck:done').maybeSingle();
+  if (doneRow.error) throw new Error('could not read the done-list: ' + doneRow.error.message);
+  const done = new Set((doneRow.data && doneRow.data.value_json && doneRow.data.value_json.ids) || []);
+  const rest = []; let from = 0, all = 0;
+  for (;;) {
+    let r;
+    for (let t = 0; t < 5; t++) { r = await supabase.from('leads_2_hard_pass').select('channelId,channelHandle,channelName,email').order('id').range(from, from + 999); if (!r.error) break; await sleep(3000); }
+    if (r.error) throw new Error('could not read the waiting list: ' + r.error.message);
+    if (!r.data.length) break;
+    for (const x of r.data) { all++; if (!done.has(x.channelId)) rest.push({ ...x, email: x.email || '', priorOutcome: 'hard_pass_cloud' }); }
+    from += 1000;
+  }
+  return { rest, all, done };
+}
+async function saveDone(supabase, done, newlyPassed) {
+  const ids = [...new Set([...done, ...newlyPassed])];
+  const r = await supabase.from('runtime_state').upsert({ key: 'recheck:done', value_json: { ids, updatedAt: new Date().toISOString() } }, { onConflict: 'key' });
+  if (r.error) throw new Error('could not save the done-list: ' + r.error.message);
+  return ids.length;
+}
+
+(async () => {
+  const { getSupabase } = require(path.join(CODE, 'src', 'supabaseClient'));
+  const supabase = getSupabase();
+
+  if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return process.exit(0); }
+
+  if (process.env.SKIP_PROBE !== '1') {
+    const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8' });
+    process.stdout.write(pr.stdout || '');
+    if (pr.status !== 0) { out('blocked', 'yes'); process.exit(3); }
+  }
+
+  let args, env = { ...process.env, SPOKEN_ADAPTIVE: '1', FORCE_COLOR: '0' };
+  let recheckState = null;
+  const survivors = path.join(WORK, 'survivors.json'), logFile = path.join(WORK, 'filter.log');
+  if (MODE === 'recheck') {
+    const { rest, all, done } = await buildRemaining(supabase);
+    say(`waiting list ${all}, already passed in earlier rounds ${done.size}, still to check ${rest.length}`);
+    if (!rest.length) { say('nothing left to check'); out('more', 'no'); return process.exit(0); }
+    const input = path.join(WORK, 'input.json'); fs.writeFileSync(input, JSON.stringify(rest));
+    args = ['scripts/recycleRefilterHard.js', `--input=${input}`, '--no-resume', `--survivors-out=${survivors}`];
+    env.HARD_RECHECK_PRUNE = '1'; recheckState = { done };
+  } else {
+    const waiting = await waitingRaw(supabase);
+    say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
+    args = ['src/cli.js', 'run', `--stages=${STAGES}`, '--hard=all'];
+    if (STAGES.includes('aifilter')) args.push('--ai=all');
+  }
+
+  const logFd = fs.openSync(logFile, 'w');
+  const child = spawn('node', args, { cwd: CODE, env, stdio: ['ignore', logFd, logFd] });
+  let exited = null; child.on('exit', (c, s) => { exited = { c, s }; });
+
+  const parser = new LogParser(); let pos = 0, blocked = null, stopSent = false;
+  const t0 = Date.now(), tick = () => {
+    const st = fs.statSync(logFile);
+    if (st.size > pos) { const fd = fs.openSync(logFile, 'r'); const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); fs.closeSync(fd); pos = st.size; parser.feed(b.toString('utf8')); }
+  };
+  let lastReport = 0;
+  while (!exited) {
+    await sleep(Number(process.env.TICK_MS || 30000)); tick();
+    const a = blockAlarm(parser);
+    if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
+    const mins = (Date.now() - t0) / 60000;
+    if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; say('time budget used: asking the filter to stop and save'); child.kill('SIGINT'); }
+    if (mins - lastReport >= 15) { lastReport = mins; const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
+  }
+  for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
+  if (!exited) child.kill('SIGKILL');
+  tick();
+  const text = fs.readFileSync(logFile, 'utf8');
+  const s = parser.stats();
+  say(`round ended: checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, set aside ${s.insufficient + s.back}, key switches ${s.keySwitch}, exit ${exited && exited.c}`);
+
+  if (blocked) {
+    // Nothing from a blocked round is recorded as done; the alarm fires within ~60 checks of a bad stretch.
+    out('blocked', 'yes'); console.log('::error::YouTube blocked this round. The filter was stopped.'); return process.exit(3);
+  }
+  if (/already in progress|already running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return process.exit(0); }
+
+  if (MODE === 'recheck') {
+    let passedNow = [];
+    try { passedNow = JSON.parse(fs.readFileSync(survivors, 'utf8')).map(x => x.channelId); } catch { /* none saved */ }
+    say(`done-list now holds ${await saveDone(supabase, recheckState.done, passedNow)} leads`);
+    const left = (await buildRemaining(supabase)).rest.length;
+    say(`still to check: ${left}`);
+    out('more', left > 0 && s.leads > 0 ? 'yes' : (left > 0 ? 'wait' : 'no'));
+    return process.exit(0);
+  }
+
+  // pipeline mode: the leads themselves are the progress (processed ones leave leads_1_scraped)
+  if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return process.exit(0); }
+  const left = await waitingRaw(supabase);
+  say(`raw leads still waiting: ${left}`);
+  if (!left) { out('more', 'no'); return process.exit(0); }
+  if (await quotaSpent(supabase)) { say('all YouTube keys are spent for today; waiting for the reset'); out('more', 'wait'); return process.exit(0); }
+  out('more', s.leads > 0 ? 'yes' : 'wait');
+  process.exit(0);
+})().catch((e) => { console.log('::error::' + String(e && e.message || e).slice(0, 300)); process.exit(1); });
