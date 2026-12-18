@@ -20,18 +20,22 @@ function get(url) {
 }
 
 (async () => {
-  let ok = 0, sorry = 0, wall = 0, other = 0, noCaptionsField = 0;
+  let ok = 0, sorry = 0, wall = 0, other = 0, noCaptionsField = 0; const play = {}; let hasAsr = 0;
   for (const v of VIDEOS) {
     const r = await get(`https://www.youtube.com/watch?v=${v}&hl=en`);
     if (r.status >= 300 && r.status < 400 && /google\.[a-z.]+\/sorry/i.test(r.location)) sorry++;
-    else if (r.status === 200 && r.body.includes('ytInitialPlayerResponse')) { ok++; if (!r.body.includes('"captionTracks":[')) noCaptionsField++; }
+    else if (r.status === 200 && r.body.includes('ytInitialPlayerResponse')) {
+      ok++; if (!r.body.includes('"captionTracks":[')) noCaptionsField++;
+      const m = r.body.match(/"playabilityStatus":\{"status":"([A-Z_]+)"/); const k = m ? m[1] : 'none'; play[k] = (play[k] || 0) + 1;
+      if (r.body.includes('"kind":"asr"')) hasAsr++;
+    }
     else if (r.status === 200) wall++;
     else other++;
     await sleep(4000);
   }
   const ch = await get('https://www.youtube.com/@YouTube/about');
   const chOk = ch.status === 200 && ch.body.includes('ytInitialData');
-  console.log(`YouTube probe: watch pages ok ${ok}/5, google-sorry ${sorry}, bot-wall/consent ${wall}, other ${other}; channel page ${chOk ? 'ok' : 'NOT ok'}`);
+  console.log(`YouTube probe: playability ${JSON.stringify(play)}, pages with caption list ${ok - noCaptionsField}/${ok}, auto-captions seen ${hasAsr}; watch pages ok ${ok}/5, google-sorry ${sorry}, bot-wall/consent ${wall}, other ${other}; channel page ${chOk ? 'ok' : 'NOT ok'}`);
   // Rick Astley / first video / Gangnam / Despacito-era songs all have captions; at least 3 of 5 must show the caption list.
   const good = ok >= 4 && (ok - noCaptionsField) >= 3 && chOk;
   if (!good) { console.log('::error::YouTube is blocking or throttling this runner. Nothing was filtered.'); process.exit(3); }
