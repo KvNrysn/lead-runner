@@ -17,12 +17,13 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}`);
 
 (async () => {
-  const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8' });
-  process.stdout.write(pr.stdout || '');
-  if (pr.status !== 0) process.exit(3);
-
   const { getSupabase } = require(path.join(CODE, 'src', 'supabaseClient'));
   const supabase = getSupabase();
+  const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8' });
+  process.stdout.write(pr.stdout || '');
+  // the (public) job log cannot always be read back, so the counts-only probe answer is also saved in the private database
+  await supabase.from('runtime_state').upsert({ key: 'cloudtest:probe', value_json: { at: new Date().toISOString(), exit: pr.status, text: String(pr.stdout || '').slice(0, 600), err: String(pr.stderr || '').slice(0, 300) } }, { onConflict: 'key' });
+  if (pr.status !== 0) process.exit(3);
   const ref = await supabase.from('runtime_state').select('value_json').eq('key', 'cloudtest:ref').maybeSingle();
   if (ref.error || !ref.data) throw new Error('no reference answers found (run build_canary_ref.js on the laptop first)');
   const { pass = [], reject = [] } = ref.data.value_json;

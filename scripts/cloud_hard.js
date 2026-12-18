@@ -76,6 +76,7 @@ async function saveDone(supabase, done, newlyPassed) {
   if (process.env.SKIP_PROBE !== '1') {
     const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8' });
     process.stdout.write(pr.stdout || '');
+    await supabase.from('runtime_state').upsert({ key: 'cloudrun:probe', value_json: { at: new Date().toISOString(), exit: pr.status, text: String(pr.stdout || '').slice(0, 600) } }, { onConflict: 'key' });
     if (pr.status !== 0) { out('blocked', 'yes'); process.exit(3); }
   }
 
