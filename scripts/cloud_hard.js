@@ -28,7 +28,13 @@ const MODE = process.env.CLOUD_MODE || 'pipeline';
 const STAGES = process.env.CLOUD_STAGES || 'hardfilter';
 const WORK = path.resolve('work'); fs.mkdirSync(WORK, { recursive: true });
 const out = (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); };
-const say = (m) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${m}`);
+const LOGLINES = []; let SB = null;
+const say = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); LOGLINES.push(l); };
+// the same counts-only lines, saved in the private database, because the public log cannot be read back from the laptop
+async function finish(code) {
+  try { if (SB) await SB.from('runtime_state').upsert({ key: 'cloudrun:last', value_json: { at: new Date().toISOString(), code, lines: LOGLINES.slice(-60) } }, { onConflict: 'key' }); } catch { /* ignore */ }
+  process.exit(code);
+}
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function stopRequested(supabase) {
@@ -81,15 +87,15 @@ async function saveDone(supabase, done, newlyPassed) {
 
 (async () => {
   const { getSupabase } = require(path.join(CODE, 'src', 'supabaseClient'));
-  const supabase = getSupabase();
+  const supabase = getSupabase(); SB = supabase;
 
-  if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return process.exit(0); }
+  if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return finish(0); }
 
   if (process.env.SKIP_PROBE !== '1') {
     const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1', PROBE_NEED_WATCH: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1' } });
     process.stdout.write(pr.stdout || '');
     await supabase.from('runtime_state').upsert({ key: 'cloudrun:probe', value_json: { at: new Date().toISOString(), exit: pr.status, text: String(pr.stdout || '').slice(0, 600) } }, { onConflict: 'key' });
-    if (pr.status !== 0) { out('blocked', 'yes'); process.exit(3); }
+    if (pr.status !== 0) { out('blocked', 'yes'); return finish(3); }
   }
 
   let args, env = { ...process.env, SPOKEN_ADAPTIVE: '1', FORCE_COLOR: '0' };
@@ -101,7 +107,7 @@ async function saveDone(supabase, done, newlyPassed) {
   if (MODE === 'recheck') {
     const { rest, all, done } = await buildRemaining(supabase);
     say(`waiting list ${all}, already passed in earlier rounds ${done.size}, still to check ${rest.length}`);
-    if (!rest.length) { say('nothing left to check'); out('more', 'no'); return process.exit(0); }
+    if (!rest.length) { say('nothing left to check'); out('more', 'no'); return finish(0); }
     const input = path.join(WORK, 'input.json'); fs.writeFileSync(input, JSON.stringify(rest));
     args = ['scripts/recycleRefilterHard.js', `--input=${input}`, '--no-resume', `--survivors-out=${survivors}`];
     env.HARD_RECHECK_PRUNE = '1'; recheckState = { done };
@@ -109,8 +115,8 @@ async function saveDone(supabase, done, newlyPassed) {
     const waiting = await waitingRaw(supabase);
     say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
     if (SKIP_SPOKEN) before = await passIds(supabase);
-    args = ['src/cli.js', 'run', `--stages=${STAGES}`, '--hard=all'];
-    if (STAGES.includes('aifilter')) args.push('--ai=all');
+    args = ['src/cli.js', 'run', `--stages=${STAGES}`, `--hard=${process.env.CLOUD_HARD_N || 'all'}`];
+    if (STAGES.includes('aifilter')) args.push(`--ai=${process.env.CLOUD_AI_N || 'all'}`);
   }
 
   const logFd = fs.openSync(logFile, 'w');
@@ -141,9 +147,9 @@ async function saveDone(supabase, done, newlyPassed) {
 
   if (blocked) {
     // Nothing from a blocked round is recorded as done; the alarm fires within ~60 checks of a bad stretch.
-    out('blocked', 'yes'); console.log('::error::YouTube blocked this round. The filter was stopped.'); return process.exit(3);
+    out('blocked', 'yes'); console.log('::error::YouTube blocked this round. The filter was stopped.'); return finish(3);
   }
-  if (/already in progress|already running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return process.exit(0); }
+  if (/already in progress|already running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return finish(0); }
 
   if (MODE === 'recheck') {
     let passedNow = [];
@@ -152,7 +158,7 @@ async function saveDone(supabase, done, newlyPassed) {
     const left = (await buildRemaining(supabase)).rest.length;
     say(`still to check: ${left}`);
     out('more', left > 0 && s.leads > 0 ? 'yes' : (left > 0 ? 'wait' : 'no'));
-    return process.exit(0);
+    return finish(0);
   }
 
   if (REMOTE_SPOKEN) {
@@ -169,11 +175,11 @@ async function saveDone(supabase, done, newlyPassed) {
     if (w.error) throw new Error('could not save the unchecked list: ' + w.error.message);
     say(`passed without the spoken-language check this round: ${fresh.length} (list holds ${have.size})`);
   }
-  if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return process.exit(0); }
+  if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return finish(0); }
   const left = await waitingRaw(supabase);
   say(`raw leads still waiting: ${left}`);
-  if (!left) { out('more', 'no'); return process.exit(0); }
-  if (await quotaSpent(supabase)) { say('all YouTube keys are spent for today; waiting for the reset'); out('more', 'wait'); return process.exit(0); }
+  if (!left) { out('more', 'no'); return finish(0); }
+  if (await quotaSpent(supabase)) { say('all YouTube keys are spent for today; waiting for the reset'); out('more', 'wait'); return finish(0); }
   out('more', s.leads > 0 ? 'yes' : 'wait');
-  process.exit(0);
-})().catch((e) => { console.log('::error::' + String(e && e.message || e).slice(0, 300)); process.exit(1); });
+  finish(0);
+})().catch((e) => { console.log('::error::' + String(e && e.message || e).slice(0, 300)); finish(1); });

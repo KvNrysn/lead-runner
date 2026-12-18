@@ -86,6 +86,8 @@ jobs:
           CLOUD_MODE: ${{ vars.CLOUD_MODE || 'pipeline' }}
           CLOUD_STAGES: ${{ vars.CLOUD_STAGES || 'hardfilter' }}
           CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
+          CLOUD_HARD_N: ${{ vars.CLOUD_HARD_N }}
+          CLOUD_AI_N: ${{ vars.CLOUD_AI_N }}
           BUDGET_MIN: ${{ vars.BUDGET_MIN || '320' }}
         run: node scripts/cloud_hard.js
 
