@@ -45,6 +45,17 @@ async function waitingRaw(supabase) {
   return r.error ? null : r.count;
 }
 
+async function passIds(supabase) {
+  const ids = new Set(); let from = 0;
+  for (;;) {
+    const r = await supabase.from('leads_2_hard_pass').select('channelId').order('id').range(from, from + 999);
+    if (r.error) throw new Error('could not read the waiting list: ' + r.error.message);
+    if (!r.data.length) break; r.data.forEach(x => ids.add(x.channelId)); from += 1000;
+  }
+  return ids;
+}
+const SKIP_SPOKEN = process.env.CLOUD_SPOKEN === 'skip';
+
 async function buildRemaining(supabase) {
   const doneRow = await supabase.from('runtime_state').select('value_json').eq('key', 'recheck:done').maybeSingle();
   if (doneRow.error) throw new Error('could not read the done-list: ' + doneRow.error.message);
@@ -74,13 +85,15 @@ async function saveDone(supabase, done, newlyPassed) {
   if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return process.exit(0); }
 
   if (process.env.SKIP_PROBE !== '1') {
-    const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8' });
+    const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: SKIP_SPOKEN ? '0' : '1' } });
     process.stdout.write(pr.stdout || '');
     await supabase.from('runtime_state').upsert({ key: 'cloudrun:probe', value_json: { at: new Date().toISOString(), exit: pr.status, text: String(pr.stdout || '').slice(0, 600) } }, { onConflict: 'key' });
     if (pr.status !== 0) { out('blocked', 'yes'); process.exit(3); }
   }
 
   let args, env = { ...process.env, SPOKEN_ADAPTIVE: '1', FORCE_COLOR: '0' };
+  if (SKIP_SPOKEN) { env.HARDFILTER_SPOKEN_LANG = 'false'; say('CLOUD_SPOKEN=skip: the spoken-language check (YouTube blocks it from here) is OFF; leads that pass are listed for a laptop check'); }
+  let before = null;
   let recheckState = null;
   const survivors = path.join(WORK, 'survivors.json'), logFile = path.join(WORK, 'filter.log');
   if (MODE === 'recheck') {
@@ -93,6 +106,7 @@ async function saveDone(supabase, done, newlyPassed) {
   } else {
     const waiting = await waitingRaw(supabase);
     say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
+    if (SKIP_SPOKEN) before = await passIds(supabase);
     args = ['src/cli.js', 'run', `--stages=${STAGES}`, '--hard=all'];
     if (STAGES.includes('aifilter')) args.push('--ai=all');
   }
@@ -139,6 +153,15 @@ async function saveDone(supabase, done, newlyPassed) {
   }
 
   // pipeline mode: the leads themselves are the progress (processed ones leave leads_1_scraped)
+  if (SKIP_SPOKEN && before) {
+    const after = await passIds(supabase); const fresh = [...after].filter(id => !before.has(id));
+    const cur = await supabase.from('runtime_state').select('value_json').eq('key', 'lang:unchecked').maybeSingle();
+    const have = new Set((cur.data && cur.data.value_json && cur.data.value_json.ids) || []);
+    fresh.forEach(id => have.add(id));
+    const w = await supabase.from('runtime_state').upsert({ key: 'lang:unchecked', value_json: { ids: [...have], updatedAt: new Date().toISOString(), note: 'passed the hard filter in the cloud WITHOUT the spoken-language check' } }, { onConflict: 'key' });
+    if (w.error) throw new Error('could not save the unchecked list: ' + w.error.message);
+    say(`passed without the spoken-language check this round: ${fresh.length} (list holds ${have.size})`);
+  }
   if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return process.exit(0); }
   const left = await waitingRaw(supabase);
   say(`raw leads still waiting: ${left}`);

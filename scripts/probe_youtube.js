@@ -37,6 +37,7 @@ function get(url) {
   const chOk = ch.status === 200 && ch.body.includes('ytInitialData');
   console.log(`YouTube probe: playability ${JSON.stringify(play)}, pages with caption list ${ok - noCaptionsField}/${ok}, auto-captions seen ${hasAsr}; watch pages ok ${ok}/5, google-sorry ${sorry}, bot-wall/consent ${wall}, other ${other}; channel page ${chOk ? 'ok' : 'NOT ok'}`);
   // Rick Astley / first video / Gangnam / Despacito-era songs all have captions; at least 3 of 5 must show the caption list.
-  const good = ok >= 4 && (ok - noCaptionsField) >= 3 && chOk;
+  const needCaptions = process.env.PROBE_NEED_CAPTIONS !== '0';
+  const good = ok >= 4 && (!needCaptions || (ok - noCaptionsField) >= 3) && chOk;
   if (!good) { console.log('::error::YouTube is blocking or throttling this runner. Nothing was filtered.'); process.exit(3); }
 })();
