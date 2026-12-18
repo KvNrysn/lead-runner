@@ -117,6 +117,7 @@ async function saveDone(supabase, done, newlyPassed) {
     if (SKIP_SPOKEN) before = await passIds(supabase);
     args = ['src/cli.js', 'run', `--stages=${STAGES}`, `--hard=${process.env.CLOUD_HARD_N || 'all'}`];
     if (STAGES.includes('aifilter')) args.push(`--ai=${process.env.CLOUD_AI_N || 'all'}`);
+    if (STAGES.includes('personalize') && process.env.CLOUD_PERSONALIZE_N) args.push(`--personalize=${process.env.CLOUD_PERSONALIZE_N}`);
   }
 
   const logFd = fs.openSync(logFile, 'w');
@@ -150,8 +151,11 @@ async function saveDone(supabase, done, newlyPassed) {
       if (m) { const k = m[1] + ' ' + m[2]; tally[k] = (tally[k] || 0) + 1; }
       if (/Fatal|Unhandled|ECONN|ENOTFOUND|login|401|403|429|usage limit|rate limit|not found|failed|timeout|Playwright|chromium/i.test(line) && errs.length < 25 && !/STAGE/.test(line)) errs.push(line.trim().slice(0, 200));
     }
+    const proof = {}; for (const m of text.matchAll(/\[PROOF\] (.*)/g)) { const k = m[1].replace(/\s+/g, ' ').slice(0, 60); proof[k] = (proof[k] || 0) + 1; }
+    const pi = text.split('\n'); const at = pi.findIndex(l => /Personalization summary/.test(l));
+    const persona = at >= 0 ? pi.slice(at, at + 16).map(l => l.trim().slice(0, 160)).filter(Boolean) : [];
     const sections = (text.match(/^.*(AI filter|aiAutoRun|AI session|ai-filter|Stage 4|\[ai\]).*$/gim) || []).slice(0, 12).map(l => l.trim().slice(0, 200));
-    await supabase.from('runtime_state').upsert({ key: 'cloudrun:digest', value_json: { at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections } }, { onConflict: 'key' });
+    await supabase.from('runtime_state').upsert({ key: 'cloudrun:digest', value_json: { at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections, proof, persona } }, { onConflict: 'key' });
   } catch { /* the digest is a bonus */ }
   const s = parser.stats();
   say(`round ended: checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, set aside ${s.insufficient + s.back}, key switches ${s.keySwitch}, exit ${exited && exited.c}`);

@@ -29,7 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 345
     env:
-      NEEDS_AI: ${{ contains(vars.CLOUD_STAGES, 'aifilter') && 'yes' || 'no' }}
+      NEEDS_AI: ${{ (contains(vars.CLOUD_STAGES, 'aifilter') || contains(vars.CLOUD_STAGES, 'personalize')) && 'yes' || 'no' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -67,6 +67,13 @@ jobs:
           out="$(claude -p ok --output-format json 2>/dev/null || true)"
           echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}console.log('::error::The Claude token does not work (expired or wrong). Run claude setup-token again and update the secret CLAUDE_CODE_OAUTH_TOKEN.');process.exit(1)})"
 
+      - name: Give Claude the same settings as on the laptop (answer style and thinking effort)
+        if: env.NEEDS_AI == 'yes'
+        run: |
+          mkdir -p "$HOME/.claude/output-styles"
+          cp claude-home/settings.json "$HOME/.claude/settings.json"
+          cp claude-home/output-styles/concise.md "$HOME/.claude/output-styles/concise.md"
+
       - name: Load the non-secret filter switches
         run: grep -v '^\s*#' filter.env | grep -v '^\s*$' >> "$GITHUB_ENV"
 
@@ -86,8 +93,10 @@ jobs:
           CLOUD_MODE: ${{ vars.CLOUD_MODE || 'pipeline' }}
           CLOUD_STAGES: ${{ vars.CLOUD_STAGES || 'hardfilter' }}
           CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
+          CLOUD_PROOF: ${{ vars.CLOUD_PROOF || 'remote' }}
           CLOUD_HARD_N: ${{ vars.CLOUD_HARD_N }}
           CLOUD_AI_N: ${{ vars.CLOUD_AI_N }}
+          CLOUD_PERSONALIZE_N: ${{ vars.CLOUD_PERSONALIZE_N }}
           BUDGET_MIN: ${{ vars.BUDGET_MIN || '320' }}
         run: node scripts/cloud_hard.js
 
