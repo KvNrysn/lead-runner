@@ -142,6 +142,17 @@ async function saveDone(supabase, done, newlyPassed) {
   if (!exited) child.kill('SIGKILL');
   tick();
   const text = fs.readFileSync(logFile, 'utf8');
+  // counts-only digest of EVERYTHING the filter printed (hard + AI stages), saved in the private database only
+  try {
+    const tally = {}; const errs = [];
+    for (const line of text.split('\n')) {
+      const m = line.match(/STAGE\s+(\S+)\s+(PASS|REJECT|HARDPASS|UNSURE|INSUFFICIENT|REVISIT|SKIP|ERROR|FAIL)/);
+      if (m) { const k = m[1] + ' ' + m[2]; tally[k] = (tally[k] || 0) + 1; }
+      if (/Fatal|Unhandled|ECONN|ENOTFOUND|login|401|403|429|usage limit|rate limit|not found|failed|timeout|Playwright|chromium/i.test(line) && errs.length < 25 && !/STAGE/.test(line)) errs.push(line.trim().slice(0, 200));
+    }
+    const sections = (text.match(/^.*(AI filter|aiAutoRun|AI session|ai-filter|Stage 4|\[ai\]).*$/gim) || []).slice(0, 12).map(l => l.trim().slice(0, 200));
+    await supabase.from('runtime_state').upsert({ key: 'cloudrun:digest', value_json: { at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections } }, { onConflict: 'key' });
+  } catch { /* the digest is a bonus */ }
   const s = parser.stats();
   say(`round ended: checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, set aside ${s.insufficient + s.back}, key switches ${s.keySwitch}, exit ${exited && exited.c}`);
 
