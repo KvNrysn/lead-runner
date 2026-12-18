@@ -55,6 +55,7 @@ async function passIds(supabase) {
   return ids;
 }
 const SKIP_SPOKEN = process.env.CLOUD_SPOKEN === 'skip';
+const REMOTE_SPOKEN = process.env.CLOUD_SPOKEN === 'remote';   // the laptop does the spoken-language check when it is on
 
 async function buildRemaining(supabase) {
   const doneRow = await supabase.from('runtime_state').select('value_json').eq('key', 'recheck:done').maybeSingle();
@@ -85,13 +86,14 @@ async function saveDone(supabase, done, newlyPassed) {
   if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return process.exit(0); }
 
   if (process.env.SKIP_PROBE !== '1') {
-    const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: SKIP_SPOKEN ? '0' : '1' } });
+    const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1' } });
     process.stdout.write(pr.stdout || '');
     await supabase.from('runtime_state').upsert({ key: 'cloudrun:probe', value_json: { at: new Date().toISOString(), exit: pr.status, text: String(pr.stdout || '').slice(0, 600) } }, { onConflict: 'key' });
     if (pr.status !== 0) { out('blocked', 'yes'); process.exit(3); }
   }
 
   let args, env = { ...process.env, SPOKEN_ADAPTIVE: '1', FORCE_COLOR: '0' };
+  if (REMOTE_SPOKEN) say('CLOUD_SPOKEN=remote: the spoken-language check is done by the laptop when it is on, skipped when it is off');
   if (SKIP_SPOKEN) { env.HARDFILTER_SPOKEN_LANG = 'false'; say('CLOUD_SPOKEN=skip: the spoken-language check (YouTube blocks it from here) is OFF; leads that pass are listed for a laptop check'); }
   let before = null;
   let recheckState = null;
@@ -123,7 +125,7 @@ async function saveDone(supabase, done, newlyPassed) {
   let lastReport = 0;
   while (!exited) {
     await sleep(Number(process.env.TICK_MS || 30000)); tick();
-    const a = blockAlarm(parser);
+    const a = REMOTE_SPOKEN ? { blocked: false } : blockAlarm(parser);   // remote: skipped checks are expected, not a YouTube block
     if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
     const mins = (Date.now() - t0) / 60000;
     if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; say('time budget used: asking the filter to stop and save'); child.kill('SIGINT'); }
@@ -152,6 +154,10 @@ async function saveDone(supabase, done, newlyPassed) {
     return process.exit(0);
   }
 
+  if (REMOTE_SPOKEN) {
+    const l = await supabase.from('runtime_state').select('value_json').eq('key', 'cloudrun:lang').maybeSingle();
+    const v = l.data && l.data.value_json; if (v) say(`spoken-language check: laptop answered ${v.answered}, skipped (laptop off) ${v.skipped}`);
+  }
   // pipeline mode: the leads themselves are the progress (processed ones leave leads_1_scraped)
   if (SKIP_SPOKEN && before) {
     const after = await passIds(supabase); const fresh = [...after].filter(id => !before.has(id));
