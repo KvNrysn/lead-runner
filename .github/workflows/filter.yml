@@ -54,7 +54,7 @@ jobs:
           if [ "$NEEDS_AI" = "yes" ]; then
             unset PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
             npx playwright install --with-deps chromium
-            npm install -g @anthropic-ai/claude-code
+            npm install -g @anthropic-ai/claude-code@2.1.326
           fi
 
       - name: "Check the Claude token works BY ITSELF (a bad token is worse than none, it gives 401 and blocks the run)"
