@@ -110,7 +110,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ steps.go.outputs.more }}" = "wait" ]; then sleep 1800; fi
-          # re-check the switch right before chaining, so turning it off ends the chain
-          if [ "$(gh variable get CLOUD_FILTER --repo "${{ github.repository }}" 2>/dev/null)" = "on" ]; then
-            gh workflow run filter.yml --repo "${{ github.repository }}"
-          fi
+          # the next round checks CLOUD_FILTER itself when it starts (its job only runs while the switch is on), so just start it
+          # (reading the variable here silently failed with the run token and ended the chain after every round)
+          gh workflow run filter.yml --repo "${{ github.repository }}"
