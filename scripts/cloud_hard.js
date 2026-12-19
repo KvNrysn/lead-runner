@@ -32,7 +32,7 @@ const LOGLINES = []; let SB = null;
 const say = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); LOGLINES.push(l); };
 // the same counts-only lines, saved in the private database, because the public log cannot be read back from the laptop
 async function finish(code) {
-  try { if (SB) await SB.from('runtime_state').upsert({ key: 'cloudrun:last', value_json: { at: new Date().toISOString(), code, lines: LOGLINES.slice(-60) } }, { onConflict: 'key' }); } catch { /* ignore */ }
+  try { if (SB) await SB.from('runtime_state').upsert({ key: (process.env.CLOUD_KEY_PREFIX || 'cloudrun') + ':last', value_json: { at: new Date().toISOString(), code, lines: LOGLINES.slice(-60) } }, { onConflict: 'key' }); } catch { /* ignore */ }
   process.exit(code);
 }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
@@ -155,7 +155,7 @@ async function saveDone(supabase, done, newlyPassed) {
     const pi = text.split('\n'); const at = pi.findIndex(l => /Personalization summary/.test(l));
     const persona = at >= 0 ? pi.slice(at, at + 16).map(l => l.trim().slice(0, 160)).filter(Boolean) : [];
     const sections = (text.match(/^.*(AI filter|aiAutoRun|AI session|ai-filter|Stage 4|\[ai\]).*$/gim) || []).slice(0, 12).map(l => l.trim().slice(0, 200));
-    await supabase.from('runtime_state').upsert({ key: 'cloudrun:digest', value_json: { at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections, proof, persona } }, { onConflict: 'key' });
+    await supabase.from('runtime_state').upsert({ key: (process.env.CLOUD_KEY_PREFIX || 'cloudrun') + ':digest', value_json: { at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections, proof, persona } }, { onConflict: 'key' });
   } catch { /* the digest is a bonus */ }
   const s = parser.stats();
   say(`round ended: checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, set aside ${s.insufficient + s.back}, key switches ${s.keySwitch}, exit ${exited && exited.c}`);

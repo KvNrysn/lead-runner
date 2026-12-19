@@ -96,6 +96,7 @@ jobs:
           CLOUD_STAGES: personalize
           CLOUD_SPOKEN: remote
           CLOUD_PROOF: remote
+          CLOUD_KEY_PREFIX: cloudpers
           SKIP_PROBE: '1'
           CLOUD_PERSONALIZE_N: ${{ inputs.leads }}
           BUDGET_MIN: ${{ inputs.budget_min }}
