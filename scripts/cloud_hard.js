@@ -138,8 +138,23 @@ async function saveDone(supabase, done, newlyPassed) {
     if (st.size > pos) { const fd = fs.openSync(logFile, 'r'); const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); fs.closeSync(fd); pos = st.size; parser.feed(b.toString('utf8')); }
   };
   let lastReport = 0, stopAt = 0;
+  // Live progress (private database only): what the filter is doing and when, so a slow run can be read while it runs.
+  const timeline = []; let seen = 0, carry = '';
+  const progress = async () => {
+    try {
+      const size = fs.statSync(logFile).size;
+      if (size > seen) {
+        const fd = fs.openSync(logFile, 'r'); const b = Buffer.alloc(size - seen); fs.readSync(fd, b, 0, b.length, seen); fs.closeSync(fd); seen = size;
+        const lines = (carry + b.toString('utf8')).split('\n'); carry = lines.pop();
+        const at = Math.round((Date.now() - t0) / 1000);
+        for (const l of lines) if (/STAGE|Pipeline|▶️|🔁|pass \d|Batch size|DONE|could not|retry|failed|render|limit|answered|outstanding|contact|timeout|timed out|AI FILTER/i.test(l)) timeline.push(`${at}s ${l.trim().slice(0, 170)}`);
+        if (timeline.length > 400) timeline.splice(0, timeline.length - 400);
+      }
+      await supabase.from('runtime_state').upsert({ key: (process.env.CLOUD_KEY_PREFIX || 'cloudrun') + ':progress', value_json: { at: new Date().toISOString(), seconds: Math.round((Date.now() - t0) / 1000), lines: timeline } }, { onConflict: 'key' });
+    } catch { /* the progress note is a bonus */ }
+  };
   while (!exited) {
-    await sleep(Number(process.env.TICK_MS || 30000)); tick();
+    await sleep(Number(process.env.TICK_MS || 30000)); tick(); await progress();
     const a = REMOTE_SPOKEN ? { blocked: false } : blockAlarm(parser);   // remote: skipped checks are expected, not a YouTube block
     if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
     const mins = (Date.now() - t0) / 60000;
@@ -149,7 +164,7 @@ async function saveDone(supabase, done, newlyPassed) {
   }
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
   if (!exited) child.kill('SIGKILL');
-  tick();
+  tick(); await progress();
   try {
     if (fs.existsSync(rqFile)) {
       const w = await supabase.from('runtime_state').upsert({ key: 'cloud:retry-queue', value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
