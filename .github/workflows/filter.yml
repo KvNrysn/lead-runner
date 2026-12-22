@@ -99,7 +99,8 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODE_DIR: code
           CLOUD_MODE: ${{ vars.CLOUD_MODE || 'pipeline' }}
-          CLOUD_STAGES: ${{ steps.claude.outputs.ok == 'no' && 'hardfilter' || vars.CLOUD_STAGES || 'hardfilter' }}
+          CLOUD_STAGES: ${{ steps.claude.outputs.ok == 'no' && contains(vars.CLOUD_STAGES, 'hardfilter') && 'hardfilter' || vars.CLOUD_STAGES || 'hardfilter' }}
+          CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
           CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
           CLOUD_PROOF: ${{ vars.CLOUD_PROOF || 'remote' }}
           CLOUD_HARD_N: ${{ vars.CLOUD_HARD_N }}

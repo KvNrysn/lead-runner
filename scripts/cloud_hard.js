@@ -98,6 +98,13 @@ async function saveDone(supabase, done, newlyPassed) {
     if (pr.status !== 0) { out('blocked', 'yes'); return finish(3); }
   }
 
+  // AI-only chain (no hard filter): progress is the waiting list shrinking, and a used-up Claude limit means wait, not hard filter.
+  const AI_ONLY = MODE === 'pipeline' && !STAGES.includes('hardfilter');
+  const waitingPass = async () => { const r = await supabase.from('leads_2_hard_pass').select('id', { count: 'exact', head: true }); return r.error ? null : r.count; };
+  if (AI_ONLY && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
+  const passBefore = AI_ONLY ? await waitingPass() : null;
+  if (AI_ONLY) say(`leads waiting for the AI filter: ${passBefore}`);
+
   let args, env = { ...process.env, SPOKEN_ADAPTIVE: '1', FORCE_COLOR: '0' };
   if (REMOTE_SPOKEN) say('CLOUD_SPOKEN=remote: the spoken-language check is done by the laptop when it is on, skipped when it is off');
   if (SKIP_SPOKEN) { env.HARDFILTER_SPOKEN_LANG = 'false'; say('CLOUD_SPOKEN=skip: the spoken-language check (YouTube blocks it from here) is OFF; leads that pass are listed for a laptop check'); }
@@ -139,7 +146,9 @@ async function saveDone(supabase, done, newlyPassed) {
   if (rq.data && rq.data.value_json) fs.writeFileSync(rqFile, JSON.stringify(rq.data.value_json));
 
   const logFd = fs.openSync(logFile, 'w');
-  const child = spawn('node', args, { cwd: CODE, env, stdio: ['ignore', logFd, logFd] });
+  const child = spawn('node', args, { cwd: CODE, env, stdio: ['ignore', logFd, logFd], detached: process.platform !== 'win32' });
+  // the filter runs as a child of the child: stop the whole group, or it keeps running on its own
+  const killAll = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
   let exited = null; child.on('exit', (c, s) => { exited = { c, s }; });
 
   const parser = new LogParser(); let pos = 0, blocked = null, stopSent = false;
@@ -168,12 +177,12 @@ async function saveDone(supabase, done, newlyPassed) {
     const a = REMOTE_SPOKEN ? { blocked: false } : blockAlarm(parser);   // remote: skipped checks are expected, not a YouTube block
     if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
     const mins = (Date.now() - t0) / 60000;
-    if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; stopAt = Date.now(); say('time budget used: asking the filter to stop and save'); child.kill('SIGINT'); }
-    if (stopSent && Date.now() - stopAt > 180000 && !exited) { say('the filter did not finish saving in 3 minutes: stopping it now (unfinished leads stay waiting)'); child.kill('SIGKILL'); }
+    if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; stopAt = Date.now(); say('time budget used: asking the filter to stop and save'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
+    if (stopSent && Date.now() - stopAt > 900000 && !exited) { say('the filter did not finish saving in 15 minutes: stopping it now (unfinished leads stay waiting)'); killAll(); }
     if (mins - lastReport >= 15) { lastReport = mins; const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
   }
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
-  if (!exited) child.kill('SIGKILL');
+  if (!exited) killAll();
   tick(); await progress();
   try {
     if (MODE !== 'aitest' && fs.existsSync(rqFile)) {
@@ -226,6 +235,14 @@ async function saveDone(supabase, done, newlyPassed) {
   if (REMOTE_SPOKEN) {
     const l = await supabase.from('runtime_state').select('value_json').eq('key', 'cloudrun:lang').maybeSingle();
     const v = l.data && l.data.value_json; if (v) say(`spoken-language check: laptop answered ${v.answered}, skipped (laptop off) ${v.skipped}`);
+  }
+  if (AI_ONLY) {
+    if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return finish(0); }
+    const after = await waitingPass();
+    say(`leads still waiting for the AI filter: ${after} (this round: ${passBefore - after} fewer)`);
+    const nothingLeft = after === 0 || /Nothing more could be settled/.test(text);
+    out('more', nothingLeft ? 'no' : (after < passBefore ? 'yes' : 'wait'));
+    return finish(0);
   }
   // pipeline mode: the leads themselves are the progress (processed ones leave leads_1_scraped)
   if (SKIP_SPOKEN && before) {
