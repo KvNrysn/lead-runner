@@ -27,6 +27,11 @@ const BUDGET_MIN = Number(process.env.BUDGET_MIN || 320);
 const MODE = process.env.CLOUD_MODE || 'pipeline';
 const STAGES = process.env.CLOUD_STAGES || 'hardfilter';
 const WORK = path.resolve('work'); fs.mkdirSync(WORK, { recursive: true });
+// Two machines at once (variable CLOUD_SHARDS=2): each takes its own half of the waiting list (FILTER_SPLIT) and keeps its own notes.
+const SHARDS = MODE === 'pipeline' && !STAGES.includes('hardfilter') ? Math.max(1, Number(process.env.CLOUD_SHARDS || 1)) : 1;
+const SHARD = Math.max(1, Number(process.env.CLOUD_SHARD || 1));
+if (SHARD > 1) process.env.CLOUD_KEY_PREFIX = `cloudrun${SHARD}`;
+const RQ_KEY = SHARD > 1 ? `cloud:retry-queue:${SHARD}` : 'cloud:retry-queue';
 const out = (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); };
 const LOGLINES = []; let SB = null;
 const say = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); LOGLINES.push(l); };
@@ -105,7 +110,9 @@ async function saveDone(supabase, done, newlyPassed) {
   const passBefore = AI_ONLY ? await waitingPass() : null;
   if (AI_ONLY) say(`leads waiting for the AI filter: ${passBefore}`);
 
+  if (SHARD > SHARDS) { say(`machine ${SHARD} is not needed (CLOUD_SHARDS=${SHARDS}): chain ends`); out('more', 'no'); return finish(0); }
   let args, env = { ...process.env, SPOKEN_ADAPTIVE: '1', FORCE_COLOR: '0' };
+  if (SHARDS > 1) { env.FILTER_SPLIT = `${SHARD - 1}/${SHARDS}`; say(`machine ${SHARD} of ${SHARDS}`); }
   if (REMOTE_SPOKEN) say('CLOUD_SPOKEN=remote: the spoken-language check is done by the laptop when it is on, skipped when it is off');
   if (SKIP_SPOKEN) { env.HARDFILTER_SPOKEN_LANG = 'false'; say('CLOUD_SPOKEN=skip: the spoken-language check (YouTube blocks it from here) is OFF; leads that pass are listed for a laptop check'); }
   let before = null;
@@ -141,7 +148,7 @@ async function saveDone(supabase, done, newlyPassed) {
   // The filters remember which leads could not be checked (they go to the back of the queue) in a local file. This machine is thrown
   // away after each round, so the memory is kept in Supabase; without it every round picks the same stuck leads again.
   const rqFile = path.join(WORK, 'retry-queue.json'); env.RETRY_QUEUE_FILE = rqFile;
-  const rq = MODE === 'aitest' ? { data: null } : await supabase.from('runtime_state').select('value_json').eq('key', 'cloud:retry-queue').maybeSingle();
+  const rq = MODE === 'aitest' ? { data: null } : await supabase.from('runtime_state').select('value_json').eq('key', RQ_KEY).maybeSingle();
   if (rq.error) throw new Error('could not read the could-not-check memory: ' + rq.error.message);
   if (rq.data && rq.data.value_json) {
     // Some websites block the cloud but open on the laptop. After 3 failed goes the filter believes "it does not load" and shelves the
@@ -162,7 +169,11 @@ async function saveDone(supabase, done, newlyPassed) {
   const saveNames = async () => {
     try {
       if (!fs.existsSync(namesFile)) return;
-      const w = await supabase.from('runtime_state').upsert({ key: NAMES_KEY, value_json: JSON.parse(fs.readFileSync(namesFile, 'utf8')) }, { onConflict: 'key' });
+      // the other machine saves here too: add to what is there instead of replacing it
+      const cur = await supabase.from('runtime_state').select('value_json').eq('key', NAMES_KEY).maybeSingle();
+      if (cur.error) throw new Error(cur.error.message);
+      const value = { ...((cur.data && cur.data.value_json) || {}), ...JSON.parse(fs.readFileSync(namesFile, 'utf8')) };
+      const w = await supabase.from('runtime_state').upsert({ key: NAMES_KEY, value_json: value }, { onConflict: 'key' });
       if (w.error) say('could not save the owner names: ' + w.error.message.slice(0, 120));
     } catch { say('could not save the owner names this time'); }
   };
@@ -208,7 +219,7 @@ async function saveDone(supabase, done, newlyPassed) {
   tick(); await progress(); await saveNames();
   try {
     if (MODE !== 'aitest' && fs.existsSync(rqFile)) {
-      const w = await supabase.from('runtime_state').upsert({ key: 'cloud:retry-queue', value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
+      const w = await supabase.from('runtime_state').upsert({ key: RQ_KEY, value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
       if (w.error) throw new Error(w.error.message);
     }
   } catch (e) { say('could not save the could-not-check memory: ' + String(e.message).slice(0, 120)); }

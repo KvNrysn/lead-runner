@@ -14,6 +14,10 @@ on:
         description: "Just a label"
         required: false
         default: "manual start"
+      shard:
+        description: "Which machine (empty = start all)"
+        required: false
+        default: ""
   # safety net: a chain that died (failed round, GitHub hiccup) is started again; does nothing while CLOUD_FILTER is off
   schedule:
     - cron: "17 */3 * * *"
@@ -22,15 +26,19 @@ permissions:
   actions: write      # to start the next round
   contents: read
 
-concurrency:
-  group: filter
-  cancel-in-progress: false
-
 jobs:
   round:
     if: github.repository_owner == 'KvNrysn' && vars.CLOUD_FILTER == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 345
+    # CLOUD_SHARDS=2: two machines, each with its own half of the waiting list and its own restart chain
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.shard && format('[{0}]', inputs.shard) || (vars.CLOUD_SHARDS == '2' && '[1,2]' || '[1]')) }}
+    concurrency:
+      group: filter-${{ matrix.shard }}
+      cancel-in-progress: false
     env:
       NEEDS_AI: ${{ (contains(vars.CLOUD_STAGES, 'aifilter') || contains(vars.CLOUD_STAGES, 'personalize')) && 'yes' || 'no' }}
     steps:
@@ -99,6 +107,8 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODE_DIR: code
           CLOUD_MODE: ${{ vars.CLOUD_MODE || 'pipeline' }}
+          CLOUD_SHARD: ${{ matrix.shard }}
+          CLOUD_SHARDS: ${{ vars.CLOUD_SHARDS || '1' }}
           CLOUD_STAGES: ${{ steps.claude.outputs.ok == 'no' && contains(vars.CLOUD_STAGES, 'hardfilter') && 'hardfilter' || vars.CLOUD_STAGES || 'hardfilter' }}
           CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
           CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
@@ -121,4 +131,4 @@ jobs:
           if [ "${{ steps.go.outputs.more }}" = "wait" ]; then sleep 1800; fi
           # the next round checks CLOUD_FILTER itself when it starts (its job only runs while the switch is on), so just start it
           # (reading the variable here silently failed with the run token and ended the chain after every round)
-          gh workflow run filter.yml --repo "${{ github.repository }}"
+          gh workflow run filter.yml --repo "${{ github.repository }}" -f shard=${{ matrix.shard }}
