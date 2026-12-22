@@ -227,7 +227,7 @@ async function saveDone(supabase, done, newlyPassed) {
     // Nothing from a blocked round is recorded as done; the alarm fires within ~60 checks of a bad stretch.
     out('blocked', 'yes'); console.log('::error::YouTube blocked this round. The filter was stopped.'); return finish(3);
   }
-  if (/already in progress|already running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return finish(0); }
+  if (/already in progress|already running|still running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return finish(0); }
 
   if (MODE === 'aitest') { out('more', 'no'); return finish(0); }
 
