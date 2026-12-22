@@ -115,7 +115,8 @@ async function saveDone(supabase, done, newlyPassed) {
     const waiting = await waitingRaw(supabase);
     say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
     if (SKIP_SPOKEN) before = await passIds(supabase);
-    args = ['src/cli.js', 'run', `--stages=${STAGES}`, `--hard=${process.env.CLOUD_HARD_N || 'all'}`];
+    // --until-quota like the Outbox button: YouTube quota running out in one stage does not stop the stages after it
+    args = ['src/cli.js', 'run', '--until-quota', `--stages=${STAGES}`, `--hard=${process.env.CLOUD_HARD_N || 'all'}`];
     if (STAGES.includes('aifilter')) args.push(`--ai=${process.env.CLOUD_AI_N || 'all'}`);
     if (STAGES.includes('personalize') && process.env.CLOUD_PERSONALIZE_N) args.push(`--personalize=${process.env.CLOUD_PERSONALIZE_N}`);
   }

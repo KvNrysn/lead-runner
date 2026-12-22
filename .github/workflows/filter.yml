@@ -14,6 +14,9 @@ on:
         description: "Just a label"
         required: false
         default: "manual start"
+  # safety net: a chain that died (failed round, GitHub hiccup) is started again; does nothing while CLOUD_FILTER is off
+  schedule:
+    - cron: "17 */3 * * *"
 
 permissions:
   actions: write      # to start the next round
@@ -57,7 +60,8 @@ jobs:
             npm install -g @anthropic-ai/claude-code@2.1.326
           fi
 
-      - name: "Check the Claude token works BY ITSELF (a bad token is worse than none, it gives 401 and blocks the run)"
+      - name: "Check the Claude token works BY ITSELF (when it does not, or the plan limit is used up, this round only hard filters)"
+        id: claude
         if: env.NEEDS_AI == 'yes'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -65,7 +69,7 @@ jobs:
         run: |
           mkdir -p "$HOME"
           out="$(claude -p ok --output-format json 2>/dev/null || true)"
-          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}console.log('::error::The Claude token does not work (expired or wrong). Run claude setup-token again and update the secret CLAUDE_CODE_OAUTH_TOKEN.');process.exit(1)})"
+          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'ok=no\\n');console.log('::warning::Claude cannot answer now (plan limit used up, or the token expired: then run claude setup-token and update the secret CLAUDE_CODE_OAUTH_TOKEN). This round only hard filters.')})"
 
       - name: Give Claude the same settings as on the laptop (answer style and thinking effort)
         if: env.NEEDS_AI == 'yes'
@@ -73,6 +77,10 @@ jobs:
           mkdir -p "$HOME/.claude/output-styles"
           cp claude-home/settings.json "$HOME/.claude/settings.json"
           cp claude-home/output-styles/concise.md "$HOME/.claude/output-styles/concise.md"
+
+      - name: Picture tool (the line check makes its picture sheets here; the downloads go through the laptop)
+        if: contains(vars.CLOUD_STAGES, 'personalize')
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       - name: Load the non-secret filter switches
         run: grep -v '^\s*#' filter.env | grep -v '^\s*$' >> "$GITHUB_ENV"
@@ -91,7 +99,7 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODE_DIR: code
           CLOUD_MODE: ${{ vars.CLOUD_MODE || 'pipeline' }}
-          CLOUD_STAGES: ${{ vars.CLOUD_STAGES || 'hardfilter' }}
+          CLOUD_STAGES: ${{ steps.claude.outputs.ok == 'no' && 'hardfilter' || vars.CLOUD_STAGES || 'hardfilter' }}
           CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
           CLOUD_PROOF: ${{ vars.CLOUD_PROOF || 'remote' }}
           CLOUD_HARD_N: ${{ vars.CLOUD_HARD_N }}
