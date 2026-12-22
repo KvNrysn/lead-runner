@@ -121,6 +121,13 @@ async function saveDone(supabase, done, newlyPassed) {
     if (STAGES.includes('personalize') && process.env.CLOUD_PERSONALIZE_N) args.push(`--personalize=${process.env.CLOUD_PERSONALIZE_N}`);
   }
 
+  // The filters remember which leads could not be checked (they go to the back of the queue) in a local file. This machine is thrown
+  // away after each round, so the memory is kept in Supabase; without it every round picks the same stuck leads again.
+  const rqFile = path.join(WORK, 'retry-queue.json'); env.RETRY_QUEUE_FILE = rqFile;
+  const rq = await supabase.from('runtime_state').select('value_json').eq('key', 'cloud:retry-queue').maybeSingle();
+  if (rq.error) throw new Error('could not read the could-not-check memory: ' + rq.error.message);
+  if (rq.data && rq.data.value_json) fs.writeFileSync(rqFile, JSON.stringify(rq.data.value_json));
+
   const logFd = fs.openSync(logFile, 'w');
   const child = spawn('node', args, { cwd: CODE, env, stdio: ['ignore', logFd, logFd] });
   let exited = null; child.on('exit', (c, s) => { exited = { c, s }; });
@@ -143,6 +150,12 @@ async function saveDone(supabase, done, newlyPassed) {
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
   if (!exited) child.kill('SIGKILL');
   tick();
+  try {
+    if (fs.existsSync(rqFile)) {
+      const w = await supabase.from('runtime_state').upsert({ key: 'cloud:retry-queue', value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
+      if (w.error) throw new Error(w.error.message);
+    }
+  } catch (e) { say('could not save the could-not-check memory: ' + String(e.message).slice(0, 120)); }
   const text = fs.readFileSync(logFile, 'utf8');
   // counts-only digest of EVERYTHING the filter printed (hard + AI stages), saved in the private database only
   try {
