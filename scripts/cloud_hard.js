@@ -262,7 +262,9 @@ async function saveDone(supabase, done, newlyPassed) {
     if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return finish(0); }
     const after = await waitingPass();
     say(`leads still waiting for the AI filter: ${after} (this round: ${passBefore - after} fewer)`);
-    const nothingLeft = after === 0 || /Nothing more could be settled/.test(text);
+    // only the LAST AI run of the round counts: the small leftovers run at the start also says "Nothing more" (22 Dec 2026: it ended the chain)
+    const lastRun = (text.match(/AI filter, until the limit:.*/g) || []).pop() || '';
+    const nothingLeft = after === 0 || /Nothing more could be settled/.test(lastRun);
     out('more', nothingLeft ? 'no' : (after < passBefore ? 'yes' : 'wait'));
     return finish(0);
   }
