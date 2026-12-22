@@ -110,7 +110,7 @@ async function saveDone(supabase, done, newlyPassed) {
     if (!rest.length) { say('nothing left to check'); out('more', 'no'); return finish(0); }
     const input = path.join(WORK, 'input.json'); fs.writeFileSync(input, JSON.stringify(rest));
     args = ['scripts/recycleRefilterHard.js', `--input=${input}`, '--no-resume', `--survivors-out=${survivors}`];
-    env.HARD_RECHECK_PRUNE = '1'; recheckState = { done };
+    env.HARD_RECHECK_PRUNE = '1'; recheckState = { done, before: rest.length };
   } else {
     const waiting = await waitingRaw(supabase);
     say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
@@ -172,7 +172,12 @@ async function saveDone(supabase, done, newlyPassed) {
     say(`done-list now holds ${await saveDone(supabase, recheckState.done, passedNow)} leads`);
     const left = (await buildRemaining(supabase)).rest.length;
     say(`still to check: ${left}`);
-    out('more', left > 0 && s.leads > 0 ? 'yes' : (left > 0 ? 'wait' : 'no'));
+    // Another round only if this one actually finished something. Leads that can never finish (22 Dec 2026: dead channels did this) must
+    // not keep the chain going for ever: no progress + keys spent = wait for the reset, no progress otherwise = stop.
+    let more = 'no';
+    if (left > 0) more = left < recheckState.before ? 'yes' : ((await quotaSpent(supabase)) ? 'wait' : 'no');
+    if (left > 0 && more === 'no') say(`stopping: ${left} lead(s) could not be finished this round (run the filter again later to retry them)`);
+    out('more', more);
     return finish(0);
   }
 
