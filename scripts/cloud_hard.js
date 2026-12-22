@@ -153,10 +153,11 @@ async function saveDone(supabase, done, newlyPassed) {
       if (/Fatal|Unhandled|ECONN|ENOTFOUND|login|401|403|429|usage limit|rate limit|not found|failed|timeout|Playwright|chromium/i.test(line) && errs.length < 25 && !/STAGE/.test(line)) errs.push(line.trim().slice(0, 200));
     }
     const proof = {}; for (const m of text.matchAll(/\[PROOF\] (.*)/g)) { const k = m[1].replace(/\s+/g, ' ').slice(0, 60); proof[k] = (proof[k] || 0) + 1; }
+    const retry = {}; for (const m of text.matchAll(/could not check: (.*)/g)) { const k = m[1].replace(/https?:\S+/g, '<url>').replace(/UC[\w-]{22}/g, 'UC..').slice(0, 160); retry[k] = (retry[k] || 0) + 1; }
     const pi = text.split('\n'); const at = pi.findIndex(l => /Personalization summary/.test(l));
     const persona = at >= 0 ? pi.slice(at, at + 16).map(l => l.trim().slice(0, 160)).filter(Boolean) : [];
     const sections = (text.match(/^.*(AI filter|aiAutoRun|AI session|ai-filter|Stage 4|\[ai\]).*$/gim) || []).slice(0, 12).map(l => l.trim().slice(0, 200));
-    await supabase.from('runtime_state').upsert({ key: (process.env.CLOUD_KEY_PREFIX || 'cloudrun') + ':digest', value_json: { at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections, proof, persona, tail: exited && exited.c ? pi.filter(l => l.trim()).slice(-8).map(l => l.trim().slice(0, 200)) : [] } }, { onConflict: 'key' });
+    await supabase.from('runtime_state').upsert({ key: (process.env.CLOUD_KEY_PREFIX || 'cloudrun') + ':digest', value_json: { retry, at: new Date().toISOString(), lines: text.split('\n').length, tally, errs, sections, proof, persona, tail: exited && exited.c ? pi.filter(l => l.trim()).slice(-8).map(l => l.trim().slice(0, 200)) : [] } }, { onConflict: 'key' });
   } catch { /* the digest is a bonus */ }
   const s = parser.stats();
   say(`round ended: checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, set aside ${s.insufficient + s.back}, key switches ${s.keySwitch}, exit ${exited && exited.c}`);
