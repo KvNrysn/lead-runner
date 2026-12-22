@@ -145,6 +145,20 @@ async function saveDone(supabase, done, newlyPassed) {
   if (rq.error) throw new Error('could not read the could-not-check memory: ' + rq.error.message);
   if (rq.data && rq.data.value_json) fs.writeFileSync(rqFile, JSON.stringify(rq.data.value_json));
 
+  // Owner names (used for the greeting) live in a local file the laptop has. Keep the same file in the database between
+  // rounds: without it every round reads every owner again (wasted Claude use) and the new ones are lost.
+  const NAMES_KEY = 'cloud:owner-names', namesFile = path.join(CODE, 'data', 'ownerNames.json');
+  const names = await supabase.from('runtime_state').select('value_json').eq('key', NAMES_KEY).maybeSingle();
+  if (names.error) throw new Error('could not read the owner names: ' + names.error.message);
+  if (names.data && names.data.value_json) { fs.mkdirSync(path.dirname(namesFile), { recursive: true }); fs.writeFileSync(namesFile, JSON.stringify(names.data.value_json)); }
+  const saveNames = async () => {
+    try {
+      if (!fs.existsSync(namesFile)) return;
+      const w = await supabase.from('runtime_state').upsert({ key: NAMES_KEY, value_json: JSON.parse(fs.readFileSync(namesFile, 'utf8')) }, { onConflict: 'key' });
+      if (w.error) say('could not save the owner names: ' + w.error.message.slice(0, 120));
+    } catch { say('could not save the owner names this time'); }
+  };
+
   const logFd = fs.openSync(logFile, 'w');
   const child = spawn('node', args, { cwd: CODE, env, stdio: ['ignore', logFd, logFd], detached: process.platform !== 'win32' });
   // the filter runs as a child of the child: stop the whole group, or it keeps running on its own
@@ -179,11 +193,11 @@ async function saveDone(supabase, done, newlyPassed) {
     const mins = (Date.now() - t0) / 60000;
     if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; stopAt = Date.now(); say('time budget used: asking the filter to stop and save'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
     if (stopSent && Date.now() - stopAt > 900000 && !exited) { say('the filter did not finish saving in 15 minutes: stopping it now (unfinished leads stay waiting)'); killAll(); }
-    if (mins - lastReport >= 15) { lastReport = mins; const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
+    if (mins - lastReport >= 15) { lastReport = mins; await saveNames(); const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
   }
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
   if (!exited) killAll();
-  tick(); await progress();
+  tick(); await progress(); await saveNames();
   try {
     if (MODE !== 'aitest' && fs.existsSync(rqFile)) {
       const w = await supabase.from('runtime_state').upsert({ key: 'cloud:retry-queue', value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
