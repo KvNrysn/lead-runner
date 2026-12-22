@@ -140,9 +140,11 @@ async function saveDone(supabase, done, newlyPassed) {
     say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
     if (SKIP_SPOKEN) before = await passIds(supabase);
     // --until-quota like the Outbox button: YouTube quota running out in one stage does not stop the stages after it
-    args = ['src/cli.js', 'run', '--until-quota', `--stages=${STAGES}`, `--hard=${process.env.CLOUD_HARD_N || 'all'}`];
+    // only the first of two machines writes the lines: two writing at once would do the same leads twice
+    const runStages = SHARD > 1 ? STAGES.split(',').filter(x => x !== 'personalize').join(',') : STAGES;
+    args = ['src/cli.js', 'run', '--until-quota', `--stages=${runStages}`, `--hard=${process.env.CLOUD_HARD_N || 'all'}`];
     if (STAGES.includes('aifilter')) args.push(`--ai=${process.env.CLOUD_AI_N || 'all'}`);
-    if (STAGES.includes('personalize') && process.env.CLOUD_PERSONALIZE_N) args.push(`--personalize=${process.env.CLOUD_PERSONALIZE_N}`);
+    if (runStages.includes('personalize') && process.env.CLOUD_PERSONALIZE_N) args.push(`--personalize=${process.env.CLOUD_PERSONALIZE_N}`);
   }
 
   // The filters remember which leads could not be checked (they go to the back of the queue) in a local file. This machine is thrown
