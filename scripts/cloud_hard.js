@@ -143,7 +143,15 @@ async function saveDone(supabase, done, newlyPassed) {
   const rqFile = path.join(WORK, 'retry-queue.json'); env.RETRY_QUEUE_FILE = rqFile;
   const rq = MODE === 'aitest' ? { data: null } : await supabase.from('runtime_state').select('value_json').eq('key', 'cloud:retry-queue').maybeSingle();
   if (rq.error) throw new Error('could not read the could-not-check memory: ' + rq.error.message);
-  if (rq.data && rq.data.value_json) fs.writeFileSync(rqFile, JSON.stringify(rq.data.value_json));
+  if (rq.data && rq.data.value_json) {
+    // Some websites block the cloud but open on the laptop. After 3 failed goes the filter believes "it does not load" and shelves the
+    // lead for ~30 days, so the cloud never gives a lead a 4th go: it is marked "failed just now" for good, stays on the waiting list
+    // untouched, and the laptop (which does not read this memory) checks it.
+    const mem = rq.data.value_json; let parked = 0;
+    for (const e of Object.values(mem.ai || {})) if (e.tries >= 3) { e.at = '9999-01-01T00:00:00.000Z'; parked++; }
+    if (parked) say(`left for the laptop (failed 3 times from the cloud): ${parked}`);
+    fs.writeFileSync(rqFile, JSON.stringify(mem));
+  }
 
   // Owner names (used for the greeting) live in a local file the laptop has. Keep the same file in the database between
   // rounds: without it every round reads every owner again (wasted Claude use) and the new ones are lost.
