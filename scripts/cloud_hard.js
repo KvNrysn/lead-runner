@@ -111,6 +111,16 @@ async function saveDone(supabase, done, newlyPassed) {
     const input = path.join(WORK, 'input.json'); fs.writeFileSync(input, JSON.stringify(rest));
     args = ['scripts/recycleRefilterHard.js', `--input=${input}`, '--no-resume', `--survivors-out=${survivors}`];
     env.HARD_RECHECK_PRUNE = '1'; recheckState = { done, before: rest.length };
+  } else if (MODE === 'aitest') {
+    // Cloud-vs-laptop comparison: the AI filter's own no-save test path on a fixed list kept in the private database.
+    // Nothing reaches the real lists; verdicts land only in the capture table.
+    const t = await supabase.from('runtime_state').select('value_json').eq('key', 'cloudtest:leads').maybeSingle();
+    if (t.error || !t.data) throw new Error('no test lead list saved');
+    const listFile = path.join(WORK, 'testleads.json'); fs.writeFileSync(listFile, JSON.stringify(t.data.value_json.leads));
+    Object.assign(env, { FILTER_TEST_LEADS: listFile, FILTER_TEST_IGNORE_DONE: '1', FILTER_SETTLED_GUARD: '0' });
+    delete env.FILTER_SESSION_LIVE;
+    args = ['scripts/aiAutoRun.js', '--test', `--limit=${t.data.value_json.leads.length}`];
+    say(`comparison test: ${t.data.value_json.leads.length} leads, nothing is saved to the real lists`);
   } else {
     const waiting = await waitingRaw(supabase);
     say(`stages: ${STAGES}; raw leads waiting: ${waiting === null ? 'unknown' : waiting}`);
@@ -124,7 +134,7 @@ async function saveDone(supabase, done, newlyPassed) {
   // The filters remember which leads could not be checked (they go to the back of the queue) in a local file. This machine is thrown
   // away after each round, so the memory is kept in Supabase; without it every round picks the same stuck leads again.
   const rqFile = path.join(WORK, 'retry-queue.json'); env.RETRY_QUEUE_FILE = rqFile;
-  const rq = await supabase.from('runtime_state').select('value_json').eq('key', 'cloud:retry-queue').maybeSingle();
+  const rq = MODE === 'aitest' ? { data: null } : await supabase.from('runtime_state').select('value_json').eq('key', 'cloud:retry-queue').maybeSingle();
   if (rq.error) throw new Error('could not read the could-not-check memory: ' + rq.error.message);
   if (rq.data && rq.data.value_json) fs.writeFileSync(rqFile, JSON.stringify(rq.data.value_json));
 
@@ -166,7 +176,7 @@ async function saveDone(supabase, done, newlyPassed) {
   if (!exited) child.kill('SIGKILL');
   tick(); await progress();
   try {
-    if (fs.existsSync(rqFile)) {
+    if (MODE !== 'aitest' && fs.existsSync(rqFile)) {
       const w = await supabase.from('runtime_state').upsert({ key: 'cloud:retry-queue', value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
       if (w.error) throw new Error(w.error.message);
     }
@@ -195,6 +205,8 @@ async function saveDone(supabase, done, newlyPassed) {
     out('blocked', 'yes'); console.log('::error::YouTube blocked this round. The filter was stopped.'); return finish(3);
   }
   if (/already in progress|already running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return finish(0); }
+
+  if (MODE === 'aitest') { out('more', 'no'); return finish(0); }
 
   if (MODE === 'recheck') {
     let passedNow = [];
