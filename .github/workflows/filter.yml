@@ -105,6 +105,7 @@ jobs:
           YOUTUBE_API_KEY_5: ${{ secrets.YOUTUBE_API_KEY_5 }}
           YOUTUBE_API_KEY_6: ${{ secrets.YOUTUBE_API_KEY_6 }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          EMAILLISTVERIFY_API_KEY: ${{ secrets.EMAILLISTVERIFY_API_KEY }}
           CODE_DIR: code
           CLOUD_MODE: ${{ vars.CLOUD_MODE || 'pipeline' }}
           CLOUD_SHARD: ${{ matrix.shard }}
