@@ -32,7 +32,10 @@ const SHARDS = MODE === 'pipeline' && !STAGES.includes('hardfilter') ? Math.max(
 const SHARD = Math.max(1, Number(process.env.CLOUD_SHARD || 1));
 if (SHARD > 1) process.env.CLOUD_KEY_PREFIX = `cloudrun${SHARD}`;
 // MODE=lines (personalize.yml) has its own note: sharing the filter's would make the two overwrite each other
-const RQ_KEY = MODE === 'lines' ? 'cloud:retry-queue:lines' : SHARD > 1 ? `cloud:retry-queue:${SHARD}` : 'cloud:retry-queue';
+// The first filter has its own job (hard.yml) beside the AI filter's: own notes, own could-not-check memory, own chain lock.
+const HARD_ONLY = MODE === 'pipeline' && STAGES === 'hardfilter';
+const QUOTA_RESERVE = Number(process.env.CLOUD_QUOTA_RESERVE || 8000);   // YouTube units a day left for contact search and lines
+const RQ_KEY = HARD_ONLY ? 'cloud:retry-queue:hard' : MODE === 'lines' ? 'cloud:retry-queue:lines' : SHARD > 1 ? `cloud:retry-queue:${SHARD}` : 'cloud:retry-queue';
 const out = (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); };
 const LOGLINES = []; let SB = null;
 const say = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); LOGLINES.push(l); };
@@ -51,6 +54,11 @@ async function quotaSpent(supabase) {
   const r = await supabase.from('youtube_api_keys').select('key_name,used_today,daily_limit').like('key_name', 'KEY_%');
   if (r.error || !r.data.length) return false;
   return r.data.every(k => k.used_today >= (k.daily_limit || 10000) - 5);
+}
+async function quotaLeft(supabase) {
+  const r = await supabase.from('youtube_api_keys').select('key_name,used_today,daily_limit').like('key_name', 'KEY_%');
+  if (r.error || !r.data.length) return Infinity;
+  return r.data.reduce((n, k) => n + Math.max(0, (k.daily_limit || 10000) - (k.used_today || 0)), 0);
 }
 async function waitingRaw(supabase) {
   const r = await supabase.from('leads_1_scraped').select('id', { count: 'exact', head: true });
@@ -195,7 +203,7 @@ async function saveDone(supabase, done, newlyPassed) {
   const killAll = () => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } };
   let exited = null; child.on('exit', (c, s) => { exited = { c, s }; });
 
-  const parser = new LogParser(); let pos = 0, blocked = null, stopSent = false;
+  const parser = new LogParser(); let pos = 0, blocked = null, stopSent = false, reserveHit = false;
   const t0 = Date.now(), tick = () => {
     const st = fs.statSync(logFile);
     if (st.size > pos) { const fd = fs.openSync(logFile, 'r'); const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); fs.closeSync(fd); pos = st.size; parser.feed(b.toString('utf8')); }
@@ -222,6 +230,8 @@ async function saveDone(supabase, done, newlyPassed) {
     if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
     const mins = (Date.now() - t0) / 60000;
     if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; stopAt = Date.now(); say('time budget used: asking the filter to stop and save'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
+    // looked at only after the filter has loaded the keys (that is what starts a new day's counts)
+    if (HARD_ONLY && !stopSent && mins >= 1 && (await quotaLeft(supabase)) <= QUOTA_RESERVE) { stopSent = true; reserveHit = true; stopAt = Date.now(); say(`YouTube allowance down to the ${QUOTA_RESERVE} kept back: stopping until it resets`); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
     if (stopSent && Date.now() - stopAt > 900000 && !exited) { say('the filter did not finish saving in 15 minutes: stopping it now (unfinished leads stay waiting)'); killAll(); }
     if (mins - lastReport >= 15) { lastReport = mins; await saveNames(); const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
   }
@@ -313,7 +323,7 @@ async function saveDone(supabase, done, newlyPassed) {
   const left = await waitingRaw(supabase);
   say(`raw leads still waiting: ${left}`);
   if (!left) { out('more', 'no'); return finish(0); }
-  if (await quotaSpent(supabase)) { say('all YouTube keys are spent for today; waiting for the reset'); out('more', 'wait'); return finish(0); }
+  if (reserveHit || await quotaSpent(supabase)) { say('the YouTube allowance for today is used; waiting for the reset'); out('more', 'wait'); return finish(0); }
   out('more', s.leads > 0 ? 'yes' : 'wait');
   finish(0);
 })().catch((e) => { console.log('::error::' + String(e && e.message || e).slice(0, 300)); finish(1); });

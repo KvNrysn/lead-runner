@@ -1,0 +1,84 @@
+name: hardfilter
+
+# The first filter over the raw list, about 5.5 hours per round, then the next round by itself. Runs BESIDE filter.yml (the AI
+# filter): different lists, own notes, own lock. It needs YouTube quota (daily limit), not Claude.
+#   variable CLOUD_HARD = on | off
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: "Just a label"
+        required: false
+        default: "manual start"
+  schedule:
+    - cron: "47 */3 * * *"
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: hardfilter
+  cancel-in-progress: false
+
+jobs:
+  round:
+    if: github.repository_owner == 'KvNrysn' && vars.CLOUD_HARD == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the private scraper code (read-only deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CODE_REPO }}
+          ssh-key: ${{ secrets.CODE_DEPLOY_KEY }}
+          path: code
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the code
+        working-directory: code
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci --omit=dev --no-audit --no-fund --loglevel=error
+
+      - name: Load the non-secret filter switches
+        run: grep -v '^\s*#' filter.env | grep -v '^\s*$' >> "$GITHUB_ENV"
+
+      - name: Filter one round (counts only in this log)
+        id: go
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_API_KEY_1: ${{ secrets.YOUTUBE_API_KEY_1 }}
+          YOUTUBE_API_KEY_2: ${{ secrets.YOUTUBE_API_KEY_2 }}
+          YOUTUBE_API_KEY_3: ${{ secrets.YOUTUBE_API_KEY_3 }}
+          YOUTUBE_API_KEY_4: ${{ secrets.YOUTUBE_API_KEY_4 }}
+          YOUTUBE_API_KEY_5: ${{ secrets.YOUTUBE_API_KEY_5 }}
+          YOUTUBE_API_KEY_6: ${{ secrets.YOUTUBE_API_KEY_6 }}
+          CODE_DIR: code
+          CLOUD_MODE: pipeline
+          CLOUD_STAGES: hardfilter
+          CLOUD_HARD_N: all
+          CLOUD_KEY_PREFIX: cloudhard
+          PIPELINE_LOCK: pipeline_hard
+          CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
+          BUDGET_MIN: ${{ vars.BUDGET_MIN || '320' }}
+        run: node scripts/cloud_hard.js
+
+      - name: Wipe the private working files
+        if: always()
+        run: rm -rf work code
+
+      - name: Start the next round
+        if: steps.go.outputs.more == 'yes' || steps.go.outputs.more == 'wait'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.go.outputs.more }}" = "wait" ]; then sleep 1800; fi
+          gh workflow run hard.yml --repo "${{ github.repository }}"
