@@ -31,7 +31,8 @@ const WORK = path.resolve('work'); fs.mkdirSync(WORK, { recursive: true });
 const SHARDS = MODE === 'pipeline' && !STAGES.includes('hardfilter') ? Math.max(1, Number(process.env.CLOUD_SHARDS || 1)) : 1;
 const SHARD = Math.max(1, Number(process.env.CLOUD_SHARD || 1));
 if (SHARD > 1) process.env.CLOUD_KEY_PREFIX = `cloudrun${SHARD}`;
-const RQ_KEY = SHARD > 1 ? `cloud:retry-queue:${SHARD}` : 'cloud:retry-queue';
+// MODE=lines (personalize.yml) has its own note: sharing the filter's would make the two overwrite each other
+const RQ_KEY = MODE === 'lines' ? 'cloud:retry-queue:lines' : SHARD > 1 ? `cloud:retry-queue:${SHARD}` : 'cloud:retry-queue';
 const out = (k, v) => { if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`); };
 const LOGLINES = []; let SB = null;
 const say = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); LOGLINES.push(l); };
@@ -107,6 +108,7 @@ async function saveDone(supabase, done, newlyPassed) {
   const AI_ONLY = MODE === 'pipeline' && !STAGES.includes('hardfilter');
   const waitingPass = async () => { const r = await supabase.from('leads_2_hard_pass').select('id', { count: 'exact', head: true }); return r.error ? null : r.count; };
   if (AI_ONLY && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
+  if (MODE === 'lines' && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
   const passBefore = AI_ONLY ? await waitingPass() : null;
   if (AI_ONLY) say(`leads waiting for the AI filter: ${passBefore}`);
 
@@ -125,6 +127,9 @@ async function saveDone(supabase, done, newlyPassed) {
     const input = path.join(WORK, 'input.json'); fs.writeFileSync(input, JSON.stringify(rest));
     args = ['scripts/recycleRefilterHard.js', `--input=${input}`, '--no-resume', `--survivors-out=${survivors}`];
     env.HARD_RECHECK_PRUNE = '1'; recheckState = { done, before: rest.length };
+  } else if (MODE === 'lines') {
+    // personalization lines only, beside the filter rounds (own lock, own notes)
+    args = ['scripts/personalize.js', `--limit=${process.env.CLOUD_PERSONALIZE_N || 30}`];
   } else if (MODE === 'aitest') {
     // Cloud-vs-laptop comparison: the AI filter's own no-save test path on a fixed list kept in the private database.
     // Nothing reaches the real lists; verdicts land only in the capture table.
@@ -251,6 +256,15 @@ async function saveDone(supabase, done, newlyPassed) {
   if (/already in progress|already running|still running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return finish(0); }
 
   if (MODE === 'aitest') { out('more', 'no'); return finish(0); }
+
+  if (MODE === 'lines') {
+    // straight on while lines are being written; nothing written (all waiting for the laptop, limit used up, none left) = look again later
+    for (const l of (text.split(/Personalization summary/)[1] || '').split('\n').slice(1, 7)) if (l.trim()) say(l.trim().slice(0, 160));
+    const saved = Number((text.match(/saved: ready (\d+)/) || [])[1] || 0);
+    say(`lines written this round: ${saved}`);
+    out('more', (await stopRequested(supabase)) ? 'no' : saved > 0 && exited && !exited.c ? 'yes' : 'wait');
+    return finish(0);
+  }
 
   if (MODE === 'recheck') {
     let passedNow = [];

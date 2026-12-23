@@ -1,21 +1,26 @@
 name: personalize
 
-# Writes the personalization lines for accepted leads in the cloud (own job: it shares no settings and no queue with the filter rounds).
+# Writes the personalization lines for accepted leads in the cloud, round after round (beside the filter: own lock, own notes).
+#   variable CLOUD_LINES = on | off   (off: nothing starts and the chain ends)
 # The proof check inside it asks the laptop helper (cloud-filter/laptop/proof_worker.js) for YouTube requests and screenshots; laptop off = those leads wait.
-# Only the owner can start it by hand (no pull_request trigger, so a fork or a stranger's pull request can never reach the secrets).
+# Only the owner can start it (no pull_request trigger, so a fork or a stranger's pull request can never reach the secrets).
 on:
   workflow_dispatch:
     inputs:
       leads:
-        description: "How many accepted leads at most"
+        description: "How many accepted leads per round"
         required: false
-        default: "3"
+        default: "30"
       budget_min:
-        description: "Stop after this many minutes"
+        description: "Stop a round after this many minutes"
         required: false
-        default: "60"
+        default: "150"
+  # safety net: a chain that died is started again
+  schedule:
+    - cron: "47 */3 * * *"
 
 permissions:
+  actions: write      # to start the next round
   contents: read
 
 concurrency:
@@ -24,9 +29,9 @@ concurrency:
 
 jobs:
   round:
-    if: github.repository_owner == 'KvNrysn'
+    if: github.repository_owner == 'KvNrysn' && vars.CLOUD_LINES == 'on'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       NEEDS_AI: 'yes'
     steps:
@@ -56,7 +61,8 @@ jobs:
             npm install -g @anthropic-ai/claude-code@2.1.326
           fi
 
-      - name: "Check the Claude token works BY ITSELF (a bad token is worse than none, it gives 401 and blocks the run)"
+      - name: "Check the Claude token works BY ITSELF (when it does not, or the plan limit is used up, try again later)"
+        id: claude
         if: env.NEEDS_AI == 'yes'
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -64,7 +70,7 @@ jobs:
         run: |
           mkdir -p "$HOME"
           out="$(claude -p ok --output-format json 2>/dev/null || true)"
-          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}console.log('::error::The Claude token does not work (expired or wrong). Run claude setup-token again and update the secret CLAUDE_CODE_OAUTH_TOKEN.');process.exit(1)})"
+          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'ok=no\\n');console.log('::warning::Claude cannot answer now (plan limit used up, or the token expired: then run claude setup-token and update the secret CLAUDE_CODE_OAUTH_TOKEN).')})"
 
       - name: Picture tool (the proof check makes its picture sheets here; the downloads go through the laptop)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
@@ -92,16 +98,25 @@ jobs:
           YOUTUBE_API_KEY_6: ${{ secrets.YOUTUBE_API_KEY_6 }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           CODE_DIR: code
-          CLOUD_MODE: pipeline
+          CLOUD_MODE: lines
           CLOUD_STAGES: personalize
+          CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
           CLOUD_SPOKEN: remote
           CLOUD_PROOF: remote
           CLOUD_KEY_PREFIX: cloudpers
           SKIP_PROBE: '1'
-          CLOUD_PERSONALIZE_N: ${{ inputs.leads }}
-          BUDGET_MIN: ${{ inputs.budget_min }}
+          CLOUD_PERSONALIZE_N: ${{ inputs.leads || '30' }}
+          BUDGET_MIN: ${{ inputs.budget_min || '150' }}
         run: node scripts/cloud_hard.js
 
       - name: Wipe the private working files
         if: always()
         run: rm -rf work code
+
+      - name: Start the next round
+        if: steps.go.outputs.more == 'yes' || steps.go.outputs.more == 'wait'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.go.outputs.more }}" = "wait" ]; then sleep 1800; fi
+          gh workflow run personalize.yml --repo "${{ github.repository }}"
