@@ -129,7 +129,11 @@ async function saveDone(supabase, done, newlyPassed) {
     env.HARD_RECHECK_PRUNE = '1'; recheckState = { done, before: rest.length };
   } else if (MODE === 'lines') {
     // personalization lines only, beside the filter rounds (own lock, own notes)
-    args = ['scripts/personalize.js', `--limit=${process.env.CLOUD_PERSONALIZE_N || 30}`];
+    // no laptop (asleep, off, or YouTube is refusing it): do not start, or Claude is asked about videos nobody can open
+    const h = await supabase.from('runtime_state').select('value_json').eq('key', 'proof:laptop').maybeSingle();
+    const seen = Date.parse((h.data && h.data.value_json && h.data.value_json.at) || 0);
+    if (!(Date.now() - seen < 180000)) { say('the laptop helper is not available: no Claude used, looking again in 30 minutes'); out('more', 'wait'); return finish(0); }
+    args = ['scripts/personalize.js', `--limit=${process.env.CLOUD_PERSONALIZE_N || 15}`];
   } else if (MODE === 'aitest') {
     // Cloud-vs-laptop comparison: the AI filter's own no-save test path on a fixed list kept in the private database.
     // Nothing reaches the real lists; verdicts land only in the capture table.
