@@ -60,6 +60,13 @@ async function quotaLeft(supabase) {
   if (r.error || !r.data.length) return Infinity;
   return r.data.reduce((n, k) => n + Math.max(0, (k.daily_limit || 10000) - (k.used_today || 0)), 0);
 }
+// Every key used up TODAY (Pacific time: the counts are only reset when a filter loads the keys, so yesterday's still show).
+async function spentForToday(supabase) {
+  const r = await supabase.from('youtube_api_keys').select('key_name,used_today,daily_limit,last_used_at').like('key_name', 'KEY_%');
+  if (r.error || !r.data.length) return false;
+  const day = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+  return r.data.every(k => k.used_today >= (k.daily_limit || 10000) - 5 && k.last_used_at && day(k.last_used_at) === day(Date.now()));
+}
 async function waitingRaw(supabase) {
   const r = await supabase.from('leads_1_scraped').select('id', { count: 'exact', head: true });
   return r.error ? null : r.count;
@@ -117,6 +124,8 @@ async function saveDone(supabase, done, newlyPassed) {
   const waitingPass = async () => { const r = await supabase.from('leads_2_hard_pass').select('id', { count: 'exact', head: true }); return r.error ? null : r.count; };
   if (AI_ONLY && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
   if (MODE === 'lines' && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
+  // no allowance = nothing can be filtered, and trying would only spend Claude on contact retries that cannot finish
+  if (AI_ONLY && await spentForToday(supabase)) { say('the YouTube allowance for today is used up: waiting for the reset'); out('more', 'wait'); return finish(0); }
   const passBefore = AI_ONLY ? await waitingPass() : null;
   if (AI_ONLY) say(`leads waiting for the AI filter: ${passBefore}`);
 
