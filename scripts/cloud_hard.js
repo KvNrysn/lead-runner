@@ -67,6 +67,13 @@ async function spentForToday(supabase) {
   const day = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
   return r.data.every(k => k.used_today >= (k.daily_limit || 10000) - 5 && k.last_used_at && day(k.last_used_at) === day(Date.now()));
 }
+// The first filter only gets what would be wasted (Kevin, 24 Dec 2026): the last hours before the allowance resets at midnight
+// Pacific. The AI filter has the rest of the day to itself.
+const SPARE_HOURS = Number(process.env.CLOUD_HARD_WINDOW_H || 5);
+function hoursToReset() {
+  const [h, m] = new Date().toLocaleTimeString('en-GB', { timeZone: 'America/Los_Angeles', hourCycle: 'h23' }).split(':').map(Number);
+  return 24 - h - m / 60;
+}
 async function waitingRaw(supabase) {
   const r = await supabase.from('leads_1_scraped').select('id', { count: 'exact', head: true });
   return r.error ? null : r.count;
@@ -125,7 +132,7 @@ async function saveDone(supabase, done, newlyPassed) {
   if (AI_ONLY && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
   if (MODE === 'lines' && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
   // no allowance = nothing can be filtered, and trying would only spend Claude on contact retries that cannot finish
-  if (AI_ONLY && await spentForToday(supabase)) { say('the YouTube allowance for today is used up: waiting for the reset'); out('more', 'wait'); return finish(0); }
+  if ((AI_ONLY || HARD_ONLY) && await spentForToday(supabase)) { say('the YouTube allowance for today is used up: waiting for the reset'); out('more', 'wait'); return finish(0); }
   // the old lists are tidied here too (the first filter, which does it otherwise, may be off); one machine only
   if (AI_ONLY && SHARD === 1) {
     try {
@@ -133,6 +140,7 @@ async function saveDone(supabase, done, newlyPassed) {
       say(`old lists tidied: ${Object.values(moved).reduce((n, m) => n + m.rejected, 0)} rejected, ${Object.values(moved).reduce((n, m) => n + m.backInLine, 0)} back in line`);
     } catch (e) { say('could not tidy the old lists this time: ' + String(e.message).slice(0, 120)); }
   }
+  if (HARD_ONLY && hoursToReset() > SPARE_HOURS) { say(`the first filter runs in the last ${SPARE_HOURS} hours before the YouTube reset; ${hoursToReset().toFixed(1)} h to go`); out('more', 'wait'); return finish(0); }
   const passBefore = AI_ONLY ? await waitingPass() : null;
   if (AI_ONLY) say(`leads waiting for the AI filter: ${passBefore}`);
 
@@ -249,6 +257,8 @@ async function saveDone(supabase, done, newlyPassed) {
     // looked at only after the filter has loaded the keys (that is what starts a new day's counts)
     if (HARD_ONLY && !stopSent && mins >= 1 && (await quotaLeft(supabase)) <= QUOTA_RESERVE) { stopSent = true; reserveHit = true; stopAt = Date.now(); say(`YouTube allowance down to the ${QUOTA_RESERVE} kept back: stopping until it resets`); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
     if (stopSent && Date.now() - stopAt > 900000 && !exited) { say('the filter did not finish saving in 15 minutes: stopping it now (unfinished leads stay waiting)'); killAll(); }
+    // the reset passed while running: what is left belongs to the AI filter
+    if (HARD_ONLY && !stopSent && hoursToReset() > SPARE_HOURS) { stopSent = true; reserveHit = true; stopAt = Date.now(); say('the YouTube allowance has reset: the first filter stops here for today'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
     if (mins - lastReport >= 15) { lastReport = mins; await saveNames(); const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
   }
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
@@ -337,8 +347,8 @@ async function saveDone(supabase, done, newlyPassed) {
   }
   if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return finish(0); }
   const left = await waitingRaw(supabase);
-  say(`raw leads still waiting: ${left}`);
-  if (!left) { out('more', 'no'); return finish(0); }
+  say(`raw leads still waiting: ${left === null ? 'unknown' : left}`);
+  if (left === 0) { out('more', 'no'); return finish(0); }   // a count that failed (null) is not an empty list
   if (reserveHit || await quotaSpent(supabase)) { say('the YouTube allowance for today is used; waiting for the reset'); out('more', 'wait'); return finish(0); }
   out('more', s.leads > 0 ? 'yes' : 'wait');
   finish(0);
