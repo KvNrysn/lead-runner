@@ -126,6 +126,13 @@ async function saveDone(supabase, done, newlyPassed) {
   if (MODE === 'lines' && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
   // no allowance = nothing can be filtered, and trying would only spend Claude on contact retries that cannot finish
   if (AI_ONLY && await spentForToday(supabase)) { say('the YouTube allowance for today is used up: waiting for the reset'); out('more', 'wait'); return finish(0); }
+  // the old lists are tidied here too (the first filter, which does it otherwise, may be off); one machine only
+  if (AI_ONLY && SHARD === 1) {
+    try {
+      const moved = await require(path.join(CODE, 'src', 'utils', 'tidyLists')).tidyLists({ apply: true, sb: supabase, log: () => {} });
+      say(`old lists tidied: ${Object.values(moved).reduce((n, m) => n + m.rejected, 0)} rejected, ${Object.values(moved).reduce((n, m) => n + m.backInLine, 0)} back in line`);
+    } catch (e) { say('could not tidy the old lists this time: ' + String(e.message).slice(0, 120)); }
+  }
   const passBefore = AI_ONLY ? await waitingPass() : null;
   if (AI_ONLY) say(`leads waiting for the AI filter: ${passBefore}`);
 
