@@ -41,9 +41,12 @@ const LOGLINES = []; let SB = null;
 const say = (m) => { const l = `[${new Date().toISOString().slice(11, 19)}] ${m}`; console.log(l); LOGLINES.push(l); };
 // the same counts-only lines, saved in the private database, because the public log cannot be read back from the laptop
 async function finish(code) {
+  try { if (SB) await require(path.join(CODE, 'src', 'utils', 'dbMeter')).syncRows(SB, Date.now(), true); } catch { /* the count is a bonus */ }
   try { if (SB) await SB.from('runtime_state').upsert({ key: (process.env.CLOUD_KEY_PREFIX || 'cloudrun') + ':last', value_json: { at: new Date().toISOString(), code, lines: LOGLINES.slice(-60) } }, { onConflict: 'key' }); } catch { /* ignore */ }
   process.exit(code);
 }
+// Today's share of the free database (code/src/utils/dbMeter.js): used up = no new round until 00:00 UTC, a running one stops by itself.
+async function overShare(supabase) { try { const m = require(path.join(CODE, 'src', 'utils', 'dbMeter')); await m.syncRows(supabase); return m.overBrake(say); } catch { return false; } }
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 async function stopRequested(supabase) {
@@ -118,6 +121,8 @@ async function saveDone(supabase, done, newlyPassed) {
   const supabase = getSupabase(); SB = supabase;
 
   if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return finish(0); }
+
+  if (MODE !== 'aitest' && await overShare(supabase)) { say("today's share of the free database is used up: waiting for tomorrow"); out('more', 'wait'); return finish(0); }
 
   if (process.env.SKIP_PROBE !== '1') {
     const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1', PROBE_NEED_WATCH: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1' } });
@@ -232,7 +237,7 @@ async function saveDone(supabase, done, newlyPassed) {
     const st = fs.statSync(logFile);
     if (st.size > pos) { const fd = fs.openSync(logFile, 'r'); const b = Buffer.alloc(st.size - pos); fs.readSync(fd, b, 0, b.length, pos); fs.closeSync(fd); pos = st.size; parser.feed(b.toString('utf8')); }
   };
-  let lastReport = 0, stopAt = 0;
+  let lastReport = 0, stopAt = 0, lastNote = 0, lastQuota = 0;
   // Live progress (private database only): what the filter is doing and when, so a slow run can be read while it runs.
   const timeline = []; let seen = 0, carry = '';
   const progress = async () => {
@@ -249,13 +254,14 @@ async function saveDone(supabase, done, newlyPassed) {
     } catch { /* the progress note is a bonus */ }
   };
   while (!exited) {
-    await sleep(Number(process.env.TICK_MS || 30000)); tick(); await progress();
+    await sleep(Number(process.env.TICK_MS || 30000)); tick();
+    if (Date.now() - lastNote >= 180000) { lastNote = Date.now(); await progress(); }   // the notes go up every 3 minutes, the log is still watched every 30 s
     const a = REMOTE_SPOKEN ? { blocked: false } : blockAlarm(parser);   // remote: skipped checks are expected, not a YouTube block
     if (a.blocked && !blocked) { blocked = a.why; say(`YOUTUBE BLOCK ALARM: ${a.why}. Stopping the filter now.`); child.kill('SIGKILL'); break; }
     const mins = (Date.now() - t0) / 60000;
     if (mins >= BUDGET_MIN && !stopSent) { stopSent = true; stopAt = Date.now(); say('time budget used: asking the filter to stop and save'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
     // looked at only after the filter has loaded the keys (that is what starts a new day's counts)
-    if (HARD_ONLY && !stopSent && mins >= 1 && (await quotaLeft(supabase)) <= QUOTA_RESERVE) { stopSent = true; reserveHit = true; stopAt = Date.now(); say(`YouTube allowance down to the ${QUOTA_RESERVE} kept back: stopping until it resets`); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
+    if (HARD_ONLY && !stopSent && mins >= 1 && Date.now() - lastQuota >= 90000 && (lastQuota = Date.now()) && (await quotaLeft(supabase)) <= QUOTA_RESERVE) { stopSent = true; reserveHit = true; stopAt = Date.now(); say(`YouTube allowance down to the ${QUOTA_RESERVE} kept back: stopping until it resets`); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
     if (stopSent && Date.now() - stopAt > 900000 && !exited) { say('the filter did not finish saving in 15 minutes: stopping it now (unfinished leads stay waiting)'); killAll(); }
     // the reset passed while running: what is left belongs to the AI filter
     if (HARD_ONLY && !stopSent && hoursToReset() > SPARE_HOURS) { stopSent = true; reserveHit = true; stopAt = Date.now(); say('the YouTube allowance has reset: the first filter stops here for today'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
