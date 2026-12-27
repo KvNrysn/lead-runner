@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       budget:
-        description: "Minutes per round (empty = 300)"
+        description: "Minutes for this one round (empty = 300)"
         required: false
         default: ""
   # safety net: a chain that died is started again; one that lives, or a finished pack, is left alone
@@ -99,4 +99,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ steps.go.outputs.more }}" = "wait" ]; then sleep 1200; fi
-          gh workflow run pack.yml --repo "${{ github.repository }}" -f budget="${{ inputs.budget }}"
+          gh workflow run pack.yml --repo "${{ github.repository }}" # always a full-length round

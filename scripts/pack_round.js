@@ -139,7 +139,8 @@ function save(R, S, extra = {}) {
   fs.rmSync(stopFile, { force: true }); fs.writeFileSync(idsFile, JSON.stringify(S.ids));
   const env = { ...process.env, SUPABASE_URL: `http://127.0.0.1:${PORT}`, SUPABASE_SERVICE_ROLE_KEY: door.key, FILTER_ONLY_IDS: idsFile, PLATFORM_SEARCH: 'false',
     HARDFILTER_SPOKEN_LANG: 'false',   // done on the laptop in the first filter; YouTube does not show it to this machine
-    DB_METER: '0', STOP_REQUEST_PATH: stopFile, FORCE_COLOR: '0' };
+    DB_METER: '0', STOP_REQUEST_PATH: stopFile, FORCE_COLOR: '0',
+    RETRY_RUN_STARTED: new Date().toISOString() };   // a lead that could not be opened gets ONE go per round (without this each pass counts as a new run)
   for (const k of ['PACK_KEY', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITHUB_OUTPUT', 'GITHUB_ENV', 'CLOUD_SPOKEN', 'CLOUD_PROOF', 'FILTER_SPLIT']) delete env[k];
   const fd = fs.openSync(logFile, 'w'), child = spawn('node', ['scripts/aiAutoRun.js', '--until-limit'], { cwd: CODE, env, stdio: ['ignore', fd, fd], detached: true });
   let exited = null; child.on('exit', (c) => { exited = { c }; });
