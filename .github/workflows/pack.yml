@@ -1,0 +1,102 @@
+name: pack
+
+# Works through one sealed pack of leads with a throwaway database on this machine, saves (sealed) every 10 minutes, then starts its own next round.
+#   variable CLOUD_PACK = on | off     PACK_NAME = which pack
+# It has nothing to do with the online database: no address or key of it is given to this job.
+# Only the owner can start it (no pull_request trigger).
+on:
+  workflow_dispatch:
+    inputs:
+      budget:
+        description: "Minutes per round (empty = 300)"
+        required: false
+        default: ""
+  # safety net: a chain that died is started again; one that lives, or a finished pack, is left alone
+  schedule:
+    - cron: "47 */2 * * *"
+
+permissions:
+  actions: write      # start the next round
+  contents: write     # the pack's private shelf (a draft release)
+
+concurrency:
+  group: pack
+  cancel-in-progress: false
+
+jobs:
+  round:
+    if: github.repository_owner == 'KvNrysn' && vars.CLOUD_PACK == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Get the private code (read-only key)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CODE_REPO }}
+          ssh-key: ${{ secrets.CODE_DEPLOY_KEY }}
+          path: code
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the programs
+        run: |
+          mkdir -p bin && curl -fsSL --retry 5 -o bin/p.tar.xz https://github.com/PostgREST/postgrest/releases/download/v16.8/postgrest-v16.8-linux-static-x86-64.tar.xz
+          tar -xJf bin/p.tar.xz -C bin && chmod +x bin/postgrest && ls bin
+          cd code && npm ci --omit=dev --no-audit --no-fund --loglevel=error
+          npx playwright install --with-deps chromium > /dev/null
+          npm install -g @anthropic-ai/claude-code@2.1.326 --loglevel=error
+
+      - name: Check that Claude can answer
+        id: claude
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          HOME: ${{ runner.temp }}/claude-home
+        run: |
+          mkdir -p "$HOME"
+          out="$(claude -p ok --output-format json 2>/dev/null || true)"
+          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude: works');process.exit(0)}}catch(e){}require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'ok=no\\n');console.log('::warning::Claude cannot answer now (plan limit used up, or the token expired).')})"
+
+      - name: Give Claude the same settings as on the laptop, and load the non-secret filter switches
+        run: |
+          mkdir -p "$HOME/.claude/output-styles"
+          cp claude-home/settings.json "$HOME/.claude/settings.json"
+          cp claude-home/output-styles/concise.md "$HOME/.claude/output-styles/concise.md"
+          grep -v '^\s*#' filter.env | grep -v '^\s*$' >> "$GITHUB_ENV"
+
+      - name: One round (counts only in this log)
+        id: go
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACK_KEY: ${{ secrets.PACK_KEY }}
+          PACK_NAME: ${{ vars.PACK_NAME }}
+          YOUTUBE_API_KEY_1: ${{ secrets.YOUTUBE_API_KEY_1 }}
+          YOUTUBE_API_KEY_2: ${{ secrets.YOUTUBE_API_KEY_2 }}
+          YOUTUBE_API_KEY_3: ${{ secrets.YOUTUBE_API_KEY_3 }}
+          YOUTUBE_API_KEY_4: ${{ secrets.YOUTUBE_API_KEY_4 }}
+          YOUTUBE_API_KEY_5: ${{ secrets.YOUTUBE_API_KEY_5 }}
+          YOUTUBE_API_KEY_6: ${{ secrets.YOUTUBE_API_KEY_6 }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          EMAILLISTVERIFY_API_KEY: ${{ secrets.EMAILLISTVERIFY_API_KEY }}
+          CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
+          CODE_DIR: code
+          BUDGET_MIN: ${{ inputs.budget || '300' }}
+        run: node scripts/pack_round.js
+
+      - name: Wipe the private working files
+        if: always()
+        run: docker rm -f -v packdb > /dev/null 2>&1; rm -rf work code
+
+      - name: Start the next round
+        if: "!cancelled() && (steps.go.outputs.more == 'yes' || steps.go.outputs.more == 'wait')"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ steps.go.outputs.more }}" = "wait" ]; then sleep 1200; fi
+          gh workflow run pack.yml --repo "${{ github.repository }}" -f budget="${{ inputs.budget }}"
