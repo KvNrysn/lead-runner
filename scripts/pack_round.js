@@ -5,7 +5,7 @@
 // There is no other database in this job: no Supabase address or key is given to it, and it refuses to run if one is.
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), http = require('http');
 const { spawn, spawnSync } = require('child_process');
-const box = require('../lib/box'), rel = require('../lib/rel');
+const box = require('../lib/box'), rel = require('../lib/rel'), { roundEnd } = require('../lib/roundend');
 
 const NAME = process.env.PACK_NAME, KEY = process.env.PACK_KEY, CODE = path.resolve(process.env.CODE_DIR || 'code'), DATA = path.join(CODE, 'data');
 const WORK = path.resolve('work'), BUDGET_MIN = Number(process.env.BUDGET_MIN || 320), SAVE_MIN = Number(process.env.SAVE_MIN || 10);
@@ -162,17 +162,15 @@ function save(R, S, extra = {}) {
   fs.closeSync(fd);
   const text = fs.readFileSync(logFile, 'utf8'), last = (text.match(/AI filter, until the limit:.*/g) || []).pop() || '';
   const limit = /plan limit reached|limit reached|usage limit|Claude stopped answering/i.test(last), quota = /Quota (exhausted|stop)|PAUSED \(quota\)|keys are exhausted/i.test(text.slice(-40000));
-  // most of what was tried could not be opened = this machine's connection, not the leads: nobody loses a go
-  const w1 = waitingIds(S.ids), decided = w0.length - w1.length, t1 = triesOf(), was = JSON.parse(before);
-  const failed = w1.filter(i => t1[i] && t1[i].tries > ((was[i] || {}).tries || 0)).length;
-  const badNet = failed >= 20 && failed > decided * 4;
+  // a connection that was down costs nobody a go; the same leads failing again does (lib/roundend.js)
+  const was = JSON.parse(before), seenFile = path.join(DATA, 'pack-failed-before.json');
+  const { decided, failed, badNet, todo, idle, finished, more: next, seen } = roundEnd({ w0, w1: waitingIds(S.ids), was, now: triesOf(), seen: readJson(seenFile, {}), limit, quota, idle: st.idle || 0 });
+  fs.writeFileSync(seenFile, JSON.stringify(seen));
   if (badNet) { const m = readJson(rq, {}); m.ai = was; fs.writeFileSync(rq, JSON.stringify(m)); }
-  const t2 = badNet ? was : t1, todo = w1.filter(i => !(t2[i] && t2[i].tries >= 3)).length;
-  const idle = decided > 0 || failed > 0 || limit || quota ? 0 : (st.idle || 0) + 1;
   // the filter's own text, sealed, for checking by hand on the laptop
   try { const f = path.join(WORK, 'log.bin'); fs.writeFileSync(f, box.seal(Buffer.from(text), KEY)); rel.upload(R, f, `log-${S.round}.bin`); } catch { say('the round\'s own text was not kept'); }
   say(`round ${S.round} ended after ${Math.round((Date.now() - t0) / 60000)} min: decided ${decided}, could not be checked ${failed}${badNet ? ' (bad connection: not counted)' : ''}, exit ${exited && exited.c}${limit ? ', Claude limit' : ''}${quota ? ', YouTube allowance used up' : ''}`);
-  const finished = todo === 0 || idle >= 4, more = S.stop ? 'no' : finished ? 'no' : (limit || quota || badNet || !(decided + failed)) ? 'wait' : 'yes';
+  const more = S.stop ? 'no' : next;
   save(R, S, { phase: S.stop ? 'stop' : finished ? 'finished' : limit ? 'waiting for the Claude limit' : quota ? 'waiting for the YouTube allowance' : 'between rounds', idle, fails: 0, ...(finished ? { finishedAt: new Date().toISOString() } : {}) });
   door.close(); say(finished ? 'the pack is finished' : `still to do here: ${todo}; next round: ${more}`);
   out('more', more);
