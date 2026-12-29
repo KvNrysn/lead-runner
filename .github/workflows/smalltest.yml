@@ -1,0 +1,104 @@
+name: small test
+
+# The AI filter on a short fixed list (runtime_state 'cloudtest:leads'), started by hand. Nothing is saved to the real lists, no next round,
+# and it does not need the CLOUD_FILTER switch. The digest goes to runtime_state 'cloudsmall:digest'.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smalltest
+  cancel-in-progress: false
+
+jobs:
+  round:
+    if: github.repository_owner == 'KvNrysn'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NEEDS_AI: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch the private scraper code (read-only deploy key)
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.CODE_REPO }}
+          ssh-key: ${{ secrets.CODE_DEPLOY_KEY }}
+          path: code
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install the code (browser only when the AI filter is on)
+        working-directory: code
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: |
+          npm ci --omit=dev --no-audit --no-fund --loglevel=error
+          if [ "$NEEDS_AI" = "yes" ]; then
+            unset PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD
+            npx playwright install --with-deps chromium
+            npm install -g @anthropic-ai/claude-code@2.1.326
+          fi
+
+      - name: "Check the Claude token works BY ITSELF (when it does not, or the plan limit is used up, this round only hard filters)"
+        id: claude
+        if: env.NEEDS_AI == 'yes'
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          HOME: ${{ runner.temp }}/claude-home
+        run: |
+          mkdir -p "$HOME"
+          out="$(claude -p ok --output-format json 2>/dev/null || true)"
+          echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'ok=no\\n');console.log('::warning::Claude cannot answer now (plan limit used up, or the token expired: then run claude setup-token and update the secret CLAUDE_CODE_OAUTH_TOKEN). This round only hard filters.')})"
+
+      - name: Give Claude the same settings as on the laptop (answer style and thinking effort)
+        if: env.NEEDS_AI == 'yes'
+        run: |
+          mkdir -p "$HOME/.claude/output-styles"
+          cp claude-home/settings.json "$HOME/.claude/settings.json"
+          cp claude-home/output-styles/concise.md "$HOME/.claude/output-styles/concise.md"
+
+      - name: Picture tool (the line check makes its picture sheets here; the downloads go through the laptop)
+        if: false
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+
+      - name: Load the non-secret filter switches
+        run: grep -v '^\s*#' filter.env | grep -v '^\s*$' >> "$GITHUB_ENV"
+
+      - name: Filter one round (counts only in this log)
+        id: go
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          YOUTUBE_API_KEY_1: ${{ secrets.YOUTUBE_API_KEY_1 }}
+          YOUTUBE_API_KEY_2: ${{ secrets.YOUTUBE_API_KEY_2 }}
+          YOUTUBE_API_KEY_3: ${{ secrets.YOUTUBE_API_KEY_3 }}
+          YOUTUBE_API_KEY_4: ${{ secrets.YOUTUBE_API_KEY_4 }}
+          YOUTUBE_API_KEY_5: ${{ secrets.YOUTUBE_API_KEY_5 }}
+          YOUTUBE_API_KEY_6: ${{ secrets.YOUTUBE_API_KEY_6 }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          EMAILLISTVERIFY_API_KEY: ${{ secrets.EMAILLISTVERIFY_API_KEY }}
+          CODE_DIR: code
+          CLOUD_MODE: aitest
+          CLOUD_SHARD: '1'
+          CLOUD_SHARDS: '1'
+          CLOUD_STAGES: aifilter
+          CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
+          CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
+          CLOUD_PROOF: ${{ vars.CLOUD_PROOF || 'remote' }}
+          CLOUD_HARD_N: ${{ vars.CLOUD_HARD_N }}
+          CLOUD_AI_N: ${{ vars.CLOUD_AI_N }}
+          CLOUD_PERSONALIZE_N: ${{ vars.CLOUD_PERSONALIZE_N }}
+          BUDGET_MIN: '30'
+          CLOUD_KEY_PREFIX: cloudsmall
+        run: node scripts/cloud_hard.js
+
+      - name: Wipe the private working files
+        if: always()
+        run: rm -rf work code

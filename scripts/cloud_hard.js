@@ -204,7 +204,7 @@ async function saveDone(supabase, done, newlyPassed) {
     // untouched, and the laptop (which does not read this memory) checks it.
     const mem = rq.data.value_json; let parked = 0;
     for (const e of Object.values(mem.ai || {})) if (e.tries >= 3) { e.at = '9999-01-01T00:00:00.000Z'; parked++; }
-    if (parked) say(`left for the laptop (failed 3 times from the cloud): ${parked}`);
+    if (parked) say(`waiting for the laptop (their website does not open from the cloud): ${parked}`);
     fs.writeFileSync(rqFile, JSON.stringify(mem));
   }
 
@@ -225,6 +225,18 @@ async function saveDone(supabase, done, newlyPassed) {
       if (w.error) say('could not save the owner names: ' + w.error.message.slice(0, 120));
     } catch { say('could not save the owner names this time'); }
   };
+
+  // The laptop reads this memory to find the leads it has to open, so it goes up during the round too, but only when that list changed.
+  const parkedNow = () => { try { return Object.values(JSON.parse(fs.readFileSync(rqFile, 'utf8')).ai || {}).filter(e => e.tries >= 3).length; } catch { return 0; } };
+  let parkedSaved = parkedNow();
+  const saveWaitList = async () => {
+    const n = parkedNow(); if (MODE === 'aitest' || n === parkedSaved) return;
+    try {
+      const w = await supabase.from('runtime_state').upsert({ key: RQ_KEY, value_json: JSON.parse(fs.readFileSync(rqFile, 'utf8')) }, { onConflict: 'key' });
+      if (!w.error) { parkedSaved = n; say(`waiting for the laptop: ${n}`); }
+    } catch { /* the end of the round saves it */ }
+  };
+  let lastList = Date.now();
 
   const logFd = fs.openSync(logFile, 'w');
   const child = spawn('node', args, { cwd: CODE, env, stdio: ['ignore', logFd, logFd], detached: process.platform !== 'win32' });
@@ -265,6 +277,7 @@ async function saveDone(supabase, done, newlyPassed) {
     if (stopSent && Date.now() - stopAt > 900000 && !exited) { say('the filter did not finish saving in 15 minutes: stopping it now (unfinished leads stay waiting)'); killAll(); }
     // the reset passed while running: what is left belongs to the AI filter
     if (HARD_ONLY && !stopSent && hoursToReset() > SPARE_HOURS) { stopSent = true; reserveHit = true; stopAt = Date.now(); say('the YouTube allowance has reset: the first filter stops here for today'); require(path.join(CODE, 'src', 'utils', 'gracefulStop')).requestStop(); }
+    if (Date.now() - lastList >= 1800000) { lastList = Date.now(); await saveWaitList(); }
     if (mins - lastReport >= 15) { lastReport = mins; await saveNames(); const s = parser.stats(); say(`checked ${s.leads}, passed ${s.hardpass}, rejected ${s.reject}, "could not tell" share ${s.unknownShare}`); }
   }
   for (let i = 0; i < 40 && !exited; i++) await sleep(3000);   // up to 2 min to finish saving after SIGINT
@@ -301,7 +314,7 @@ async function saveDone(supabase, done, newlyPassed) {
   }
   if (/already in progress|already running|still running/i.test(text) && s.leads === 0) { say('another copy (the laptop?) holds the lease; waiting'); out('more', 'wait'); return finish(0); }
 
-  if (MODE === 'aitest') { out('more', 'no'); return finish(0); }
+  if (MODE === 'aitest') { say(`websites that did not open, left for the laptop: ${parkedNow()}`); out('more', 'no'); return finish(0); }
 
   if (MODE === 'lines') {
     // straight on while lines are being written; nothing written (all waiting for the laptop, limit used up, none left) = look again later
