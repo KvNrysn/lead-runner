@@ -122,7 +122,8 @@ async function saveDone(supabase, done, newlyPassed) {
 
   if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return finish(0); }
 
-  if (MODE !== 'aitest' && await overShare(supabase)) { say("today's share of the free database is used up: waiting for tomorrow"); out('more', 'wait'); return finish(0); }
+  // The line writer goes on past the daily share (Kevin, 30 Dec 2026); the filters wait.
+  if (MODE !== 'aitest' && MODE !== 'lines' && await overShare(supabase)) { say("today's share of the free database is used up: waiting for tomorrow"); out('more', 'wait'); return finish(0); }
 
   if (process.env.SKIP_PROBE !== '1') {
     const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1', PROBE_NEED_WATCH: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1' } });
