@@ -65,6 +65,7 @@ jobs:
           CLOUD_MODE: pipeline
           CLOUD_STAGES: hardfilter
           CLOUD_HARD_N: all
+          CLOUD_HARD_WINDOW_H: ${{ vars.CLOUD_HARD_WINDOW_H }}
           CLOUD_KEY_PREFIX: cloudhard
           PIPELINE_LOCK: pipeline_hard
           CLOUD_SPOKEN: ${{ vars.CLOUD_SPOKEN || 'check' }}
