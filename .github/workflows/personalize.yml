@@ -2,7 +2,8 @@ name: personalize
 
 # Writes the personalization lines for accepted leads in the cloud, round after round (beside the filter: own lock, own notes).
 #   variable CLOUD_LINES = on | off   (off: nothing starts and the chain ends)
-# The proof check inside it asks the laptop helper (cloud-filter/laptop/proof_worker.js) for YouTube requests and screenshots; laptop off = those leads wait.
+# The proof check inside it reads the STOCK: one sealed file per lead that the laptop prepared while it was on (videos' words and pictures, on this
+# repo's private draft release). The laptop may be off; only stocked leads are written.
 # Only the owner can start it (no pull_request trigger, so a fork or a stranger's pull request can never reach the secrets).
 on:
   workflow_dispatch:
@@ -21,7 +22,7 @@ on:
 
 permissions:
   actions: write      # to start the next round
-  contents: read
+  contents: write     # the private shelf is a draft release
 
 concurrency:
   group: personalize
@@ -72,7 +73,7 @@ jobs:
           out="$(claude -p ok --output-format json 2>/dev/null || true)"
           echo "$out" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const j=JSON.parse(s);if(j.is_error===false){console.log('Claude token: works');process.exit(0)}}catch(e){}require('fs').appendFileSync(process.env.GITHUB_OUTPUT,'ok=no\\n');console.log('::warning::Claude cannot answer now (plan limit used up, or the token expired: then run claude setup-token and update the secret CLAUDE_CODE_OAUTH_TOKEN).')})"
 
-      - name: Picture tool (the proof check makes its picture sheets here; the downloads go through the laptop)
+      - name: Picture tool (the proof check makes its picture sheets here; the pictures come from the laptop's stock)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
 
       - name: Give Claude the same settings as on the laptop (answer style and thinking effort)
@@ -102,7 +103,10 @@ jobs:
           CLOUD_STAGES: personalize
           CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
           CLOUD_SPOKEN: remote
-          CLOUD_PROOF: remote
+          PROOF_STOCK: read
+          PACK_KEY: ${{ secrets.PACK_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          FFMPEG_PATH: /usr/bin/ffmpeg
           CLOUD_KEY_PREFIX: cloudpers
           SKIP_PROBE: '1'
           CLOUD_PERSONALIZE_N: ${{ inputs.leads || '15' }}
