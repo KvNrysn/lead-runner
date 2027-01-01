@@ -205,8 +205,16 @@ async function saveDone(supabase, done, newlyPassed) {
     // Some websites block the cloud but open on the laptop. After 3 failed goes the filter believes "it does not load" and shelves the
     // lead for ~30 days, so the cloud never gives a lead a 4th go: it is marked "failed just now" for good, stays on the waiting list
     // untouched, and the laptop (which does not read this memory) checks it.
-    const mem = rq.data.value_json; let parked = 0;
-    for (const e of Object.values(mem.ai || {})) if (e.tries >= 3) { e.at = '9999-01-01T00:00:00.000Z'; parked++; }
+    const mem = rq.data.value_json; let parked = 0, ready = 0;
+    // WEBSITE STOCK (1 Jan 2027): a lead whose website the laptop saved since it was set aside gets its go now, without the laptop.
+    let stock = new Map();
+    if (process.env.SITE_STOCK === 'read') { try { stock = require(path.resolve(CODE, 'src/filter/siteStock')).shelf().ids(); } catch { say('website stock: could not be read this round'); } }
+    for (const [id, e] of Object.entries(mem.ai || {})) {
+      if (e.tries < 3) continue;
+      if (stock.has(id) && Date.parse(stock.get(id)) > (Date.parse(e.parkedAt) || 0)) { e.at = '2000-01-01T00:00:00.000Z'; ready++; }
+      else { e.at = '9999-01-01T00:00:00.000Z'; parked++; }
+    }
+    if (ready) say(`websites saved by the laptop, judged now: ${ready}`);
     if (parked) say(`waiting for the laptop (their website does not open from the cloud): ${parked}`);
     fs.writeFileSync(rqFile, JSON.stringify(mem));
   }

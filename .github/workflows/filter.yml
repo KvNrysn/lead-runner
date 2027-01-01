@@ -24,7 +24,7 @@ on:
 
 permissions:
   actions: write      # to start the next round
-  contents: read
+  contents: write     # the website stock the laptop fills is a draft release (src/filter/siteStock.js)
 
 jobs:
   round:
@@ -118,6 +118,9 @@ jobs:
           CLOUD_AI_N: ${{ vars.CLOUD_AI_N }}
           CLOUD_PERSONALIZE_N: ${{ vars.CLOUD_PERSONALIZE_N }}
           BUDGET_MIN: ${{ vars.BUDGET_MIN || '320' }}
+          SITE_STOCK: read     # websites the laptop opened ahead (1 Jan 2027)
+          PACK_KEY: ${{ secrets.PACK_KEY }}
+          GH_TOKEN: ${{ github.token }}
           DB_DAILY_MB: ${{ vars.DB_DAILY_MB }}   # empty = the usual 70 MB a day
           DB_DAILY_REQUESTS: ${{ vars.DB_DAILY_REQUESTS }}
         run: node scripts/cloud_hard.js
