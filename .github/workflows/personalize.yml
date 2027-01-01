@@ -104,6 +104,7 @@ jobs:
           CLAUDE_OK: ${{ steps.claude.outputs.ok || 'yes' }}
           CLOUD_SPOKEN: remote
           PROOF_STOCK: read
+          DB_DAILY_MB: ${{ vars.DB_DAILY_MB }}   # empty = the usual 70 MB a day
           PACK_KEY: ${{ secrets.PACK_KEY }}
           GH_TOKEN: ${{ github.token }}
           FFMPEG_PATH: /usr/bin/ffmpeg
