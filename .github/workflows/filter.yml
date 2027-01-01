@@ -118,6 +118,8 @@ jobs:
           CLOUD_AI_N: ${{ vars.CLOUD_AI_N }}
           CLOUD_PERSONALIZE_N: ${{ vars.CLOUD_PERSONALIZE_N }}
           BUDGET_MIN: ${{ vars.BUDGET_MIN || '320' }}
+          DB_DAILY_MB: ${{ vars.DB_DAILY_MB }}   # empty = the usual 70 MB a day
+          DB_DAILY_REQUESTS: ${{ vars.DB_DAILY_REQUESTS }}
         run: node scripts/cloud_hard.js
 
       - name: Wipe the private working files
