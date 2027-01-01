@@ -20,6 +20,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { isDeepStrictEqual } = require('util');
 const { LogParser, blockAlarm } = require('../lib/logparse');
 
 const CODE = path.resolve(process.env.CODE_DIR || 'code');
@@ -122,8 +123,8 @@ async function saveDone(supabase, done, newlyPassed) {
 
   if (await stopRequested(supabase)) { say('a stop or pause was requested (Outbox Stop button): not starting; chain ends'); out('more', 'no'); return finish(0); }
 
-  // The line writer goes on past the daily share (Kevin, 30 Dec 2026); the filters wait.
-  if (MODE !== 'aitest' && MODE !== 'lines' && await overShare(supabase)) { say("today's share of the free database is used up: waiting for tomorrow"); out('more', 'wait'); return finish(0); }
+  // Everything here waits when the daily share is used up, the line writer too (Kevin, 1 Jan 2027).
+  if (MODE !== 'aitest' && await overShare(supabase)) { say("today's share of the free database is used up: waiting for tomorrow"); out('more', 'wait'); return finish(0); }
 
   if (process.env.SKIP_PROBE !== '1') {
     const pr = spawnSync('node', [path.join(__dirname, 'probe_youtube.js')], { encoding: 'utf8', env: { ...process.env, PROBE_NEED_CAPTIONS: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1', PROBE_NEED_WATCH: (SKIP_SPOKEN || REMOTE_SPOKEN) ? '0' : '1' } });
@@ -215,15 +216,17 @@ async function saveDone(supabase, done, newlyPassed) {
   const names = await supabase.from('runtime_state').select('value_json').eq('key', NAMES_KEY).maybeSingle();
   if (names.error) throw new Error('could not read the owner names: ' + names.error.message);
   if (names.data && names.data.value_json) { fs.mkdirSync(path.dirname(namesFile), { recursive: true }); fs.writeFileSync(namesFile, JSON.stringify(names.data.value_json)); }
+  // what the database already holds: only new or changed names go up, added inside the database (the row is not downloaded again)
+  const namesSaved = (names.data && names.data.value_json) || {};
   const saveNames = async () => {
     try {
       if (!fs.existsSync(namesFile)) return;
-      // the other machine saves here too: add to what is there instead of replacing it
-      const cur = await supabase.from('runtime_state').select('value_json').eq('key', NAMES_KEY).maybeSingle();
-      if (cur.error) throw new Error(cur.error.message);
-      const value = { ...((cur.data && cur.data.value_json) || {}), ...JSON.parse(fs.readFileSync(namesFile, 'utf8')) };
-      const w = await supabase.from('runtime_state').upsert({ key: NAMES_KEY, value_json: value }, { onConflict: 'key' });
-      if (w.error) say('could not save the owner names: ' + w.error.message.slice(0, 120));
+      const fresh = Object.fromEntries(Object.entries(JSON.parse(fs.readFileSync(namesFile, 'utf8')))
+        .filter(([id, v]) => !isDeepStrictEqual(namesSaved[id], v)));
+      if (!Object.keys(fresh).length) return;
+      const w = await supabase.rpc('state_merge', { p_key: NAMES_KEY, p_new: fresh });
+      if (w.error) { say('could not save the owner names: ' + w.error.message.slice(0, 120)); return; }
+      Object.assign(namesSaved, fresh);
     } catch { say('could not save the owner names this time'); }
   };
 
@@ -358,12 +361,10 @@ async function saveDone(supabase, done, newlyPassed) {
   // pipeline mode: the leads themselves are the progress (processed ones leave leads_1_scraped)
   if (SKIP_SPOKEN && before) {
     const after = await passIds(supabase); const fresh = [...after].filter(id => !before.has(id));
-    const cur = await supabase.from('runtime_state').select('value_json').eq('key', 'lang:unchecked').maybeSingle();
-    const have = new Set((cur.data && cur.data.value_json && cur.data.value_json.ids) || []);
-    fresh.forEach(id => have.add(id));
-    const w = await supabase.from('runtime_state').upsert({ key: 'lang:unchecked', value_json: { ids: [...have], updatedAt: new Date().toISOString(), note: 'passed the hard filter in the cloud WITHOUT the spoken-language check' } }, { onConflict: 'key' });
+    // added inside the database, so the list itself is not downloaded
+    const w = await supabase.rpc('state_add_ids', { p_key: 'lang:unchecked', p_ids: fresh, p_extra: { updatedAt: new Date().toISOString(), note: 'passed the hard filter in the cloud WITHOUT the spoken-language check' } });
     if (w.error) throw new Error('could not save the unchecked list: ' + w.error.message);
-    say(`passed without the spoken-language check this round: ${fresh.length} (list holds ${have.size})`);
+    say(`passed without the spoken-language check this round: ${fresh.length} (list holds ${w.data})`);
   }
   if (await stopRequested(supabase)) { say('stop requested; chain ends'); out('more', 'no'); return finish(0); }
   const left = await waitingRaw(supabase);
