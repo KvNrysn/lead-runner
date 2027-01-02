@@ -213,6 +213,21 @@ async function saveDone(supabase, done, newlyPassed) {
     // WEBSITE STOCK (1 Jan 2027): a lead whose website the laptop saved since it was set aside gets its go now, without the laptop.
     let stock = new Map();
     if (process.env.SITE_STOCK === 'read') { try { stock = require(path.resolve(CODE, 'src/filter/siteStock')).shelf().ids(); } catch { say('website stock: could not be read this round'); } }
+    // SAVED COPIES (Kevin, 2 Jan 2027): a website that will not open is now read from the web archive's latest copy, so everything
+    // set aside only for its website gets one new go. Once per memory: the marker is written after the cleared memory.
+    const RESET_KEY = `archive-reset:${RQ_KEY}`;
+    if (process.env.ARCHIVE_FALLBACK === 'true' && !HARD_ONLY) {
+      const done = await supabase.from('runtime_state').select('key').eq('key', RESET_KEY).maybeSingle();
+      if (!done.error && !done.data) {
+        let n = 0;
+        for (const [id, e] of Object.entries(mem.ai || {})) if (e.tries >= 3 && /website|bot-wall|render|page could not/i.test(e.why || '')) { delete mem.ai[id]; n++; }
+        const put = (key, value_json) => supabase.from('runtime_state').upsert({ key, value_json, updated_at: new Date().toISOString() });
+        let w = await put(RQ_KEY, mem);
+        if (!w.error) w = await put(RESET_KEY, { at: new Date().toISOString(), freed: n });
+        if (w.error) throw new Error('could not save the could-not-check memory: ' + w.error.message);
+        say(`set aside for their website, now tried again with a saved copy: ${n}`);
+      }
+    }
     for (const [id, e] of Object.entries(mem.ai || {})) {
       if (e.tries < 3) continue;
       if (stock.has(id) && Date.parse(stock.get(id)) > (Date.parse(e.parkedAt) || 0)) { e.at = '2000-01-01T00:00:00.000Z'; ready++; }
