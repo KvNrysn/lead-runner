@@ -221,7 +221,7 @@ async function saveDone(supabase, done, newlyPassed) {
       if (!done.error && !done.data) {
         let n = 0;
         for (const [id, e] of Object.entries(mem.ai || {})) if (e.tries >= 3 && /website|bot-wall|render|page could not/i.test(e.why || '')) { delete mem.ai[id]; n++; }
-        const put = (key, value_json) => supabase.from('runtime_state').upsert({ key, value_json, updated_at: new Date().toISOString() });
+        const put = (key, value_json) => supabase.from('runtime_state').upsert({ key, value_json }, { onConflict: 'key' });
         let w = await put(RQ_KEY, mem);
         if (!w.error) w = await put(RESET_KEY, { at: new Date().toISOString(), freed: n });
         if (w.error) throw new Error('could not save the could-not-check memory: ' + w.error.message);
