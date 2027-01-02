@@ -60,9 +60,11 @@ async function quotaSpent(supabase) {
   return r.data.every(k => k.used_today >= (k.daily_limit || 10000) - 5);
 }
 async function quotaLeft(supabase) {
-  const r = await supabase.from('youtube_api_keys').select('key_name,used_today,daily_limit').like('key_name', 'KEY_%');
+  const r = await supabase.from('youtube_api_keys').select('key_name,used_today,daily_limit,last_used_at').like('key_name', 'KEY_%');
   if (r.error || !r.data.length) return Infinity;
-  return r.data.reduce((n, k) => n + Math.max(0, (k.daily_limit || 10000) - (k.used_today || 0)), 0);
+  const day = (d) => new Date(d).toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+  const used = (k) => (k.last_used_at && day(k.last_used_at) === day(Date.now()) ? k.used_today || 0 : 0);   // an older count is yesterday's
+  return r.data.reduce((n, k) => n + Math.max(0, (k.daily_limit || 10000) - used(k)), 0);
 }
 // Every key used up TODAY (Pacific time: the counts are only reset when a filter loads the keys, so yesterday's still show).
 async function spentForToday(supabase) {
@@ -140,6 +142,8 @@ async function saveDone(supabase, done, newlyPassed) {
   if (MODE === 'lines' && process.env.CLAUDE_OK === 'no') { say('Claude cannot answer now (plan limit or token): trying again in 30 minutes'); out('more', 'wait'); return finish(0); }
   // no allowance = nothing can be filtered, and trying would only spend Claude on contact retries that cannot finish
   if ((AI_ONLY || HARD_ONLY) && await spentForToday(supabase)) { say('the YouTube allowance for today is used up: waiting for the reset'); out('more', 'wait'); return finish(0); }
+  // the AI filter's share is already all that is left: do not even start (Kevin, 2 Jan 2027)
+  if (HARD_ONLY && await quotaLeft(supabase) <= QUOTA_RESERVE) { say(`only the ${QUOTA_RESERVE} YouTube units kept for the AI filter are left: the first filter waits for the reset`); out('more', 'wait'); return finish(0); }
   // the old lists are tidied here too (the first filter, which does it otherwise, may be off); one machine only
   if (AI_ONLY && SHARD === 1) {
     try {
